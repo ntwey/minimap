@@ -5,17 +5,25 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
+import android.view.Display
+import android.view.Surface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Low-power watch compass using [Sensor.TYPE_ROTATION_VECTOR] at [SensorManager.SENSOR_DELAY_UI].
- * Unregister on ambient mode or pause to preserve Pixel Watch 3 battery.
+ * Applies display orientation (e.g. crown left vs. right) plus the Pixel Watch 3's -90°
+ * wrist-facing alignment so 0° always points straight up (12 o'clock) when facing North.
  */
-class CompassManager(context: Context) : SensorEventListener {
+class CompassManager(
+    context: Context,
+    private val calibrationOffsetDeg: Float = DEFAULT_CALIBRATION_OFFSET_DEG,
+) : SensorEventListener {
 
     private val sensorManager = context.getSystemService(SensorManager::class.java)
+    private val displayManager = context.getSystemService(DisplayManager::class.java)
     private val rotationSensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
     private val rotationMatrix = FloatArray(9)
@@ -44,13 +52,23 @@ class CompassManager(context: Context) : SensorEventListener {
         SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
         SensorManager.getOrientation(rotationMatrix, orientationAngles)
 
-        val rawDeg = ((Math.toDegrees(orientationAngles[0].toDouble()) + 360.0) % 360.0).toFloat()
+        val rawDeg = Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
+        val displayRotation = displayManager
+            ?.getDisplay(Display.DEFAULT_DISPLAY)
+            ?.rotation ?: Surface.ROTATION_0
+
+        val correctedDeg = normalizeHeadingDegrees(
+            rawAzimuthDeg = rawDeg,
+            displayRotation = displayRotation,
+            calibrationOffsetDeg = calibrationOffsetDeg,
+        )
+
         val prev = smoothedAzimuth
         val next = if (prev == null) {
-            rawDeg
+            correctedDeg
         } else {
             // Shortest angular delta for smooth wrap-around across 0°/360°
-            val delta = ((rawDeg - prev + 540f) % 360f) - 180f
+            val delta = ((correctedDeg - prev + 540f) % 360f) - 180f
             (prev + delta * SMOOTHING_ALPHA + 360f) % 360f
         }
         smoothedAzimuth = next
@@ -61,5 +79,25 @@ class CompassManager(context: Context) : SensorEventListener {
 
     companion object {
         private const val SMOOTHING_ALPHA = 0.22f
+
+        /**
+         * Compensates for the +90° clockwise crown alignment on Pixel Watch 3 so the player
+         * arrow points toward 12 o'clock (North) instead of 3 o'clock (crown) when facing North.
+         */
+        const val DEFAULT_CALIBRATION_OFFSET_DEG = -90f
+
+        fun normalizeHeadingDegrees(
+            rawAzimuthDeg: Float,
+            displayRotation: Int = Surface.ROTATION_0,
+            calibrationOffsetDeg: Float = DEFAULT_CALIBRATION_OFFSET_DEG,
+        ): Float {
+            val displayDeg = when (displayRotation) {
+                Surface.ROTATION_90 -> 90f
+                Surface.ROTATION_180 -> 180f
+                Surface.ROTATION_270 -> 270f
+                else -> 0f
+            }
+            return ((rawAzimuthDeg + displayDeg + calibrationOffsetDeg) % 360f + 360f) % 360f
+        }
     }
 }
