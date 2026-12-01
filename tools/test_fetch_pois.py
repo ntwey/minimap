@@ -44,6 +44,8 @@ class TestOverpassQueryAndParsing(unittest.TestCase):
         query = fp.build_overpass_query(bbox, density="curated")
         self.assertIn('node["tourism"]', query)
         self.assertIn('way["historic"]', query)
+        self.assertIn('relation["tourism"]', query)
+        self.assertIn('relation["historic"]', query)
         self.assertIn('out center tags;', query)
         self.assertNotIn("~", query)
 
@@ -132,15 +134,25 @@ class TestOverpassQueryAndParsing(unittest.TestCase):
             hint="Plaque",
             score=20,
         )
-        # Same name elsewhere -> duplicate suppressed
-        same_name = fp.PoiCandidate(
+        # Same name ~90 m away (< 150 m name-dedup threshold) -> duplicate suppressed
+        same_name_nearby = fp.PoiCandidate(
             id="osm_node_3",
             name="grossmünster",
             category="attraction",
-            lat=47.37500,
-            lon=8.54900,
+            lat=47.37090,
+            lon=8.54410,
             hint="Duplicate",
             score=30,
+        )
+        # Same generic name ~700 m away (> 150 m) -> distinct landmark kept!
+        same_name_far = fp.PoiCandidate(
+            id="osm_node_5",
+            name="grossmünster",
+            category="monument",
+            lat=47.37650,
+            lon=8.54900,
+            hint="Distinct landmark across town",
+            score=40,
         )
         # Farther away -> kept
         distinct = fp.PoiCandidate(
@@ -154,10 +166,10 @@ class TestOverpassQueryAndParsing(unittest.TestCase):
         )
 
         kept = fp.deduplicate_pois(
-            [nearby_low, same_name, distinct, high_score],
+            [nearby_low, same_name_nearby, same_name_far, distinct, high_score],
             min_distance_m=45.0,
         )
-        self.assertEqual([p.id for p in kept], ["osm_way_1", "osm_node_4"])
+        self.assertEqual([p.id for p in kept], ["osm_node_5", "osm_way_1", "osm_node_4"])
 
         capped = fp.deduplicate_pois(
             [nearby_low, distinct, high_score],

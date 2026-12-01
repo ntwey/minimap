@@ -123,8 +123,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--radius-km",
         type=float,
-        default=2.5,
-        help="Walking radius in km around city center (default: 2.5 km; ignored with --full-city).",
+        default=1.6,
+        help="Walking radius in km around city center (default: 1.6 km; ignored with --full-city).",
     )
     parser.add_argument(
         "--full-city",
@@ -171,8 +171,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     # Tile options
     parser.add_argument(
         "--zooms",
-        default="13-17",
-        help='Zoom levels for offline tiles (default: "13-17").',
+        default="13-18",
+        help='Zoom levels for offline tiles (default: "13-18" for crisp Z18.2 walking view).',
     )
     parser.add_argument(
         "--format",
@@ -200,8 +200,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-tiles",
         type=int,
-        default=3000,
-        help="Safety cap on total tiles (default: 3000).",
+        default=4500,
+        help="Safety cap on total tiles (default: 4500).",
     )
 
     # Offline testing / selective steps / watch push
@@ -304,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # --- Step 1: Sightseeing '?' POIs ---
     if not args.skip_pois:
-        print("\n[1/2] Fetching sightseeing '?' POIs...")
+        print("\n[1/3] Fetching sightseeing '?' POIs...")
         if args.raw_pois_osm is not None:
             raw_pois = json.loads(args.raw_pois_osm.read_text(encoding="utf-8"))
         elif shared_osm_api_data is not None:

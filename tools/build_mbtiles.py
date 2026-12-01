@@ -345,13 +345,16 @@ def build_map_overpass_query(
     include_buildings: bool = False,
     timeout: int = 45,
 ) -> str:
-    """Build a fast 6-clause key-only Overpass QL query; fine tag filtering runs locally."""
+    """Build a fast key-only Overpass QL query including water/park multipolygon relations."""
     box = bbox.to_overpass_str()
     clauses = [
         f'  way["natural"="water"]({box});',
+        f'  relation["natural"="water"]({box});',
         f'  way["waterway"]({box});',
         f'  way["leisure"]({box});',
+        f'  relation["leisure"]({box});',
         f'  way["landuse"]({box});',
+        f'  relation["landuse"]({box});',
         f'  way["highway"]({box});',
         f'  way["railway"]({box});',
     ]
@@ -431,6 +434,57 @@ def _geometry_to_feature(
     )
 
 
+def _stitch_way_rings(segments: list[list[dict[str, float]]]) -> list[list[dict[str, float]]]:
+    """Stitch open outer member way segments of a multipolygon relation into closed rings."""
+
+    def pt_key(pt: dict[str, float]) -> tuple[int, int]:
+        return (round(pt["lat"] * 1e6), round(pt["lon"] * 1e6))
+
+    closed_rings: list[list[dict[str, float]]] = []
+    remaining: list[list[dict[str, float]]] = []
+    for seg in segments:
+        if len(seg) < 2:
+            continue
+        if len(seg) >= 4 and pt_key(seg[0]) == pt_key(seg[-1]):
+            closed_rings.append(seg)
+        else:
+            remaining.append(list(seg))
+
+    while remaining:
+        ring = remaining.pop(0)
+        progressed = True
+        while progressed and pt_key(ring[0]) != pt_key(ring[-1]):
+            progressed = False
+            tail = pt_key(ring[-1])
+            head = pt_key(ring[0])
+            for idx, cand in enumerate(remaining):
+                c_head = pt_key(cand[0])
+                c_tail = pt_key(cand[-1])
+                if tail == c_head:
+                    ring.extend(cand[1:])
+                    remaining.pop(idx)
+                    progressed = True
+                    break
+                if tail == c_tail:
+                    ring.extend(reversed(cand[:-1]))
+                    remaining.pop(idx)
+                    progressed = True
+                    break
+                if head == c_tail:
+                    ring = cand[:-1] + ring
+                    remaining.pop(idx)
+                    progressed = True
+                    break
+                if head == c_head:
+                    ring = list(reversed(cand[1:])) + ring
+                    remaining.pop(idx)
+                    progressed = True
+                    break
+        closed_rings.append(ring)
+
+    return closed_rings
+
+
 def parse_osm_geometry(overpass_data: dict[str, Any]) -> list[RenderFeature]:
     """Extract and pre-project drawable vector features from Overpass `out geom` JSON."""
     features: list[RenderFeature] = []
@@ -445,24 +499,28 @@ def parse_osm_geometry(overpass_data: dict[str, Any]) -> list[RenderFeature]:
             if feat is not None:
                 features.append(feat)
         elif elem_type == "relation" and elem.get("members"):
-            for member in elem["members"]:
-                if member.get("role", "outer") == "inner":
-                    continue
-                if member.get("type") == "way" and member.get("geometry"):
-                    feat = _geometry_to_feature(member["geometry"], tags)
-                    if feat is not None:
-                        features.append(feat)
+            outer_segments = [
+                member["geometry"]
+                for member in elem["members"]
+                if member.get("role", "outer") != "inner"
+                and member.get("type") == "way"
+                and member.get("geometry")
+            ]
+            for ring in _stitch_way_rings(outer_segments):
+                feat = _geometry_to_feature(ring, tags)
+                if feat is not None:
+                    features.append(feat)
     return features
 
 
 def _road_width_px(layer: str, zoom: int, scale: int) -> int:
     base_widths: dict[str, dict[int, float]] = {
-        "water_line": {13: 1.5, 14: 2.0, 15: 3.0, 16: 4.5, 17: 6.5},
-        "rail": {13: 1.0, 14: 1.0, 15: 1.2, 16: 1.6, 17: 2.0},
-        "path": {15: 1.0, 16: 1.3, 17: 2.0},
-        "minor_road": {14: 1.0, 15: 1.6, 16: 2.6, 17: 4.2},
-        "secondary_road": {13: 1.4, 14: 2.0, 15: 3.0, 16: 4.5, 17: 7.0},
-        "major_road": {13: 2.2, 14: 3.0, 15: 4.4, 16: 6.4, 17: 9.5},
+        "water_line": {13: 1.5, 14: 2.0, 15: 3.0, 16: 4.5, 17: 6.5, 18: 9.0},
+        "rail": {13: 1.0, 14: 1.0, 15: 1.2, 16: 1.6, 17: 2.0, 18: 2.6},
+        "path": {15: 1.0, 16: 1.3, 17: 2.0, 18: 3.0},
+        "minor_road": {14: 1.0, 15: 1.6, 16: 2.6, 17: 4.2, 18: 6.5},
+        "secondary_road": {13: 1.4, 14: 2.0, 15: 3.0, 16: 4.5, 17: 7.0, 18: 10.5},
+        "major_road": {13: 2.2, 14: 3.0, 15: 4.4, 16: 6.4, 17: 9.5, 18: 14.0},
     }
     table = base_widths.get(layer)
     if not table:

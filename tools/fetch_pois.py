@@ -295,7 +295,7 @@ def matches_density(tags: dict[str, str], density: str = "all") -> bool:
 
 
 def build_overpass_query(bbox: BoundingBox, density: str = "curated", timeout: int = 30) -> str:
-    """Build a fast 4-clause key-only Overpass QL query; density filtering runs locally in Python."""
+    """Build a fast key-only Overpass QL query including relations; density filtering runs locally."""
     if density not in ("curated", "balanced", "all"):
         raise ValueError(f"Unsupported density mode: {density!r}")
     box = bbox.to_overpass_str()
@@ -304,8 +304,10 @@ def build_overpass_query(bbox: BoundingBox, density: str = "curated", timeout: i
         "(\n"
         f'  node["tourism"]({box});\n'
         f'  way["tourism"]({box});\n'
+        f'  relation["tourism"]({box});\n'
         f'  node["historic"]({box});\n'
         f'  way["historic"]({box});\n'
+        f'  relation["historic"]({box});\n'
         ");\n"
         "out center tags;"
     )
@@ -365,15 +367,47 @@ def fetch_overpass(
     raise RuntimeError(f"All Overpass API endpoints failed: {detail}")
 
 
+def _compute_geometry_centroid(geom: list[dict[str, float]]) -> tuple[float, float]:
+    """Compute polygon area centroid for closed ways (dropping duplicate closing vertex),
+    falling back to mean of unique vertices for open ways or degenerate rings."""
+    if len(geom) >= 4 and geom[0]["lat"] == geom[-1]["lat"] and geom[0]["lon"] == geom[-1]["lon"]:
+        ring = geom[:-1]
+        area2 = 0.0
+        cx = 0.0
+        cy = 0.0
+        n = len(ring)
+        for i in range(n):
+            x0, y0 = ring[i]["lon"], ring[i]["lat"]
+            x1, y1 = ring[(i + 1) % n]["lon"], ring[(i + 1) % n]["lat"]
+            cross = x0 * y1 - x1 * y0
+            area2 += cross
+            cx += (x0 + x1) * cross
+            cy += (y0 + y1) * cross
+        if abs(area2) > 1e-12:
+            return (cy / (3.0 * area2), cx / (3.0 * area2))
+        return (
+            sum(pt["lat"] for pt in ring) / len(ring),
+            sum(pt["lon"] for pt in ring) / len(ring),
+        )
+
+    return (
+        sum(pt["lat"] for pt in geom) / len(geom),
+        sum(pt["lon"] for pt in geom) / len(geom),
+    )
+
+
 def convert_osm_api_elements(raw_elements: list[dict[str, Any]]) -> dict[str, Any]:
     """Convert raw OSM /api/0.6/map.json elements into Overpass-compatible elements.
 
-    Resolves way node IDs into inline `geometry` and `center` dicts so both
-    `extract_candidates()` and `build_mbtiles.parse_osm_geometry()` can consume them.
+    Resolves way node IDs into inline `geometry` and polygon-centroid `center` dicts, and
+    reconstructs tagged relations (e.g. rivers, large parks, multipolygon landmarks) with
+    member way geometries and centroids.
     """
     node_coords: dict[int, tuple[float, float]] = {}
     tagged_nodes: dict[int, dict[str, Any]] = {}
+    way_nodes: dict[int, list[int]] = {}
     tagged_ways: dict[int, dict[str, Any]] = {}
+    tagged_relations: dict[int, dict[str, Any]] = {}
 
     for elem in raw_elements:
         etype = elem.get("type")
@@ -382,29 +416,66 @@ def convert_osm_api_elements(raw_elements: list[dict[str, Any]]) -> dict[str, An
             node_coords[eid] = (float(elem["lat"]), float(elem["lon"]))
             if elem.get("tags"):
                 tagged_nodes[eid] = elem
-        elif etype == "way" and eid is not None and elem.get("tags") and elem.get("nodes"):
-            tagged_ways[eid] = elem
+        elif etype == "way" and eid is not None and elem.get("nodes"):
+            way_nodes[eid] = elem["nodes"]
+            if elem.get("tags"):
+                tagged_ways[eid] = elem
+        elif etype == "relation" and eid is not None and elem.get("tags") and elem.get("members"):
+            tagged_relations[eid] = elem
+
+    def resolve_way_geom(nids: list[int]) -> list[dict[str, float]]:
+        return [
+            {"lat": node_coords[nid][0], "lon": node_coords[nid][1]}
+            for nid in nids
+            if nid in node_coords
+        ]
 
     out_elements: list[dict[str, Any]] = list(tagged_nodes.values())
     for way in tagged_ways.values():
-        geom = [
-            {"lat": node_coords[nid][0], "lon": node_coords[nid][1]}
-            for nid in way["nodes"]
-            if nid in node_coords
-        ]
+        geom = resolve_way_geom(way["nodes"])
         if not geom:
             continue
-        avg_lat = sum(pt["lat"] for pt in geom) / len(geom)
-        avg_lon = sum(pt["lon"] for pt in geom) / len(geom)
+        c_lat, c_lon = _compute_geometry_centroid(geom)
         out_elements.append(
             {
                 "type": "way",
                 "id": way["id"],
                 "tags": way["tags"],
                 "geometry": geom,
-                "center": {"lat": avg_lat, "lon": avg_lon},
+                "center": {"lat": c_lat, "lon": c_lon},
             }
         )
+
+    for rel in tagged_relations.values():
+        resolved_members: list[dict[str, Any]] = []
+        sample_pts: list[dict[str, float]] = []
+        for member in rel.get("members", []):
+            mtype = member.get("type")
+            mref = member.get("ref")
+            role = member.get("role", "outer")
+            if mtype == "way" and mref in way_nodes:
+                geom = resolve_way_geom(way_nodes[mref])
+                if geom:
+                    resolved_members.append(
+                        {"type": "way", "ref": mref, "role": role, "geometry": geom}
+                    )
+                    if role != "inner":
+                        sample_pts.extend(geom)
+            elif mtype == "node" and mref in node_coords:
+                lat, lon = node_coords[mref]
+                sample_pts.append({"lat": lat, "lon": lon})
+        if not resolved_members and not sample_pts:
+            continue
+        out_rel: dict[str, Any] = {
+            "type": "relation",
+            "id": rel["id"],
+            "tags": rel["tags"],
+            "members": resolved_members,
+        }
+        if sample_pts:
+            c_lat, c_lon = _compute_geometry_centroid(sample_pts)
+            out_rel["center"] = {"lat": c_lat, "lon": c_lon}
+        out_elements.append(out_rel)
 
     return {"elements": out_elements}
 
@@ -419,7 +490,7 @@ def fetch_osm_map_api(
     """Fetch OSM data directly from OpenStreetMap's official /api/0.6/map.json cgimap endpoint.
 
     Automatically splits the bounding box into small polite chunks (and subdivides any dense
-    chunk that exceeds OSM's 50,000-node per-request cap).
+    chunk that exceeds OSM's 50,000-node per-request cap) with transient retry + Retry-After.
     """
     lat_steps = max(1, math.ceil((bbox.north - bbox.south) / chunk_deg_lat))
     lon_steps = max(1, math.ceil((bbox.east - bbox.west) / chunk_deg_lon))
@@ -460,30 +531,59 @@ def fetch_osm_map_api(
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
         )
         requests_made += 1
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                raw_elements.extend(data.get("elements", []))
-                print(
-                    f"     Chunk {requests_made} OK "
-                    f"({len(data.get('elements', []))} elements, remaining={len(queue)})"
-                )
-        except urllib.error.HTTPError as exc:
-            if exc.code == 400 and depth < 3:
-                # Dense downtown chunk exceeded 50,000 nodes -> subdivide into 4 quadrants
-                mid_lat = (sub.south + sub.north) / 2.0
-                mid_lon = (sub.west + sub.east) / 2.0
-                print("     Chunk exceeded 50k nodes, subdividing into 4 smaller quadrants...")
-                queue = [
-                    (BoundingBox(sub.south, sub.west, mid_lat, mid_lon), depth + 1),
-                    (BoundingBox(sub.south, mid_lon, mid_lat, sub.east), depth + 1),
-                    (BoundingBox(mid_lat, sub.west, sub.north, mid_lon), depth + 1),
-                    (BoundingBox(mid_lat, mid_lon, sub.north, sub.east), depth + 1),
-                ] + queue
-                continue
-            raise RuntimeError(f"OSM map API failed on {bbox_param}: HTTP {exc.code}") from exc
+        subdivided = False
+        last_err: Exception | None = None
 
-        if queue:
+        for attempt in range(3):
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                    raw_elements.extend(data.get("elements", []))
+                    print(
+                        f"     Chunk {requests_made} OK "
+                        f"({len(data.get('elements', []))} elements, remaining={len(queue)})"
+                    )
+                    last_err = None
+                    break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 400 and depth < 3:
+                    # Dense downtown chunk exceeded 50,000 nodes -> subdivide into 4 quadrants
+                    mid_lat = (sub.south + sub.north) / 2.0
+                    mid_lon = (sub.west + sub.east) / 2.0
+                    print("     Chunk exceeded 50k nodes, subdividing into 4 smaller quadrants...")
+                    queue = [
+                        (BoundingBox(sub.south, sub.west, mid_lat, mid_lon), depth + 1),
+                        (BoundingBox(sub.south, mid_lon, mid_lat, sub.east), depth + 1),
+                        (BoundingBox(mid_lat, sub.west, sub.north, mid_lon), depth + 1),
+                        (BoundingBox(mid_lat, mid_lon, sub.north, sub.east), depth + 1),
+                    ] + queue
+                    subdivided = True
+                    last_err = None
+                    break
+                if exc.code in (429, 500, 502, 503, 504, 509) and attempt < 2:
+                    retry_hdr = exc.headers.get("Retry-After") if exc.headers else None
+                    try:
+                        wait_s = min(30.0, float(retry_hdr)) if retry_hdr else float(2 ** (attempt + 1))
+                    except ValueError:
+                        wait_s = float(2 ** (attempt + 1))
+                    print(f"     OSM API transient HTTP {exc.code}, retrying in {wait_s:.1f}s...")
+                    time.sleep(wait_s)
+                    last_err = exc
+                    continue
+                raise RuntimeError(f"OSM map API failed on {bbox_param}: HTTP {exc.code}") from exc
+            except (urllib.error.URLError, TimeoutError) as exc:
+                last_err = exc
+                if attempt < 2:
+                    wait_s = float(2 ** (attempt + 1))
+                    print(f"     OSM API timeout/network error ({exc}), retrying in {wait_s:.1f}s...")
+                    time.sleep(wait_s)
+                    continue
+                raise RuntimeError(f"OSM map API failed on {bbox_param}: {exc}") from exc
+
+        if last_err is not None:
+            raise RuntimeError(f"OSM map API failed on {bbox_param}: {last_err}") from last_err
+
+        if not subdivided and queue:
             time.sleep(0.4)
 
     return convert_osm_api_elements(raw_elements)
@@ -618,15 +718,20 @@ def deduplicate_pois(
     candidates: list[PoiCandidate],
     min_distance_m: float = 45.0,
     max_pois: int | None = None,
+    name_dedup_distance_m: float = 150.0,
 ) -> list[PoiCandidate]:
-    """Keep highest-scoring POIs while suppressing nearby overlapping markers."""
+    """Keep highest-scoring POIs while suppressing nearby overlapping or same-name markers."""
     ranked = sorted(candidates, key=lambda p: (-p.score, p.name.lower(), p.id))
     kept: list[PoiCandidate] = []
-    seen_names: set[str] = set()
+    kept_by_name: dict[str, list[PoiCandidate]] = {}
 
     for candidate in ranked:
         norm_name = candidate.name.lower()
-        if norm_name in seen_names:
+        same_name_others = kept_by_name.get(norm_name)
+        if same_name_others and any(
+            haversine_m(candidate.lat, candidate.lon, other.lat, other.lon) < name_dedup_distance_m
+            for other in same_name_others
+        ):
             continue
 
         if min_distance_m > 0 and any(
@@ -636,7 +741,7 @@ def deduplicate_pois(
             continue
 
         kept.append(candidate)
-        seen_names.add(norm_name)
+        kept_by_name.setdefault(norm_name, []).append(candidate)
 
         if max_pois is not None and len(kept) >= max_pois:
             break

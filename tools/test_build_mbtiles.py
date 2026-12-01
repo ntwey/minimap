@@ -212,6 +212,33 @@ class TestDarkOledRenderer(unittest.TestCase):
             self.assertEqual(rc_webp, 0)
             self.assertEqual(bm.inspect_mbtiles(out_webp)["metadata"]["format"], "webp")
 
+    def test_stitches_multipolygon_relation_water_rings(self) -> None:
+        # Two open outer ways that together form a closed river polygon (e.g. Aare riverbank)
+        raw_osm_api = [
+            {"type": "node", "id": 1, "lat": 46.9470, "lon": 7.4450},
+            {"type": "node", "id": 2, "lat": 46.9470, "lon": 7.4500},
+            {"type": "node", "id": 3, "lat": 46.9490, "lon": 7.4500},
+            {"type": "node", "id": 4, "lat": 46.9490, "lon": 7.4450},
+            {"type": "way", "id": 10, "nodes": [1, 2, 3]},
+            {"type": "way", "id": 11, "nodes": [3, 4, 1]},
+            {
+                "type": "relation",
+                "id": 99,
+                "tags": {"type": "multipolygon", "natural": "water", "name": "Aare"},
+                "members": [
+                    {"type": "way", "ref": 10, "role": "outer"},
+                    {"type": "way", "ref": 11, "role": "outer"},
+                ],
+            },
+        ]
+        import fetch_pois as fp
+
+        converted = fp.convert_osm_api_elements(raw_osm_api)
+        features = bm.parse_osm_geometry(converted)
+        water_polys = [f for f in features if f.layer == "water_poly" and f.is_polygon]
+        self.assertEqual(len(water_polys), 1)
+        self.assertGreaterEqual(len(water_polys[0].points), 5)
+
 
 if __name__ == "__main__":
     unittest.main()
