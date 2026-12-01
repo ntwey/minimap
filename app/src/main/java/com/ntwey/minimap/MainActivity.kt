@@ -3,6 +3,9 @@ package com.ntwey.minimap
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,6 +14,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.view.InputDeviceCompat
+import androidx.core.view.MotionEventCompat
+import androidx.core.view.ViewConfigurationCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.wear.ambient.AmbientLifecycleObserver
@@ -20,6 +26,7 @@ import com.ntwey.minimap.location.LocationTrackingService
 import com.ntwey.minimap.ui.MinimapScreen
 import com.ntwey.minimap.ui.MinimapViewModel
 import kotlinx.coroutines.launch
+import kotlin.math.floor
 
 class MainActivity : ComponentActivity() {
 
@@ -28,6 +35,7 @@ class MainActivity : ComponentActivity() {
 
     private var isAmbient by mutableStateOf(false)
     private var hasLocationPermission by mutableStateOf(false)
+    private var lastHapticZoomBucket: Int = -1
 
     private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
         override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
@@ -81,12 +89,39 @@ class MainActivity : ComponentActivity() {
                     isAmbient = isAmbient,
                     hasLocationPermission = hasLocationPermission,
                     onRequestPermission = ::requestRequiredPermissions,
-                    onCrownZoomDelta = viewModel::adjustZoom,
                     onToggleHeadingUp = viewModel::toggleHeadingUp,
                     onToggleSimWalk = viewModel::toggleSimWalk,
                 )
             }
         }
+    }
+
+    /**
+     * Intercepts Pixel Watch 3 rotating crown events at the Activity level so crown zoom
+     * always works regardless of Compose focus changes (tapping buttons, dialogs, ambient resume).
+     */
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        if (!isAmbient &&
+            ev.action == MotionEvent.ACTION_SCROLL &&
+            ev.isFromSource(InputDeviceCompat.SOURCE_ROTARY_ENCODER)
+        ) {
+            val scrollFactor = ViewConfigurationCompat.getScaledVerticalScrollFactor(
+                ViewConfiguration.get(this),
+                this,
+            )
+            val scrollPixels = ev.getAxisValue(MotionEventCompat.AXIS_SCROLL) * scrollFactor
+            val zoomDelta = (scrollPixels / CROWN_PIXELS_PER_ZOOM).coerceIn(-0.6f, 0.6f)
+            if (zoomDelta != 0f) {
+                viewModel.adjustZoom(zoomDelta)
+                val bucket = floor(viewModel.uiState.value.zoom * 2f).toInt()
+                if (bucket != lastHapticZoomBucket) {
+                    lastHapticZoomBucket = bucket
+                    window.decorView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                }
+            }
+            return true
+        }
+        return super.dispatchGenericMotionEvent(ev)
     }
 
     override fun onResume() {
@@ -117,5 +152,9 @@ class MainActivity : ComponentActivity() {
                 Manifest.permission.POST_NOTIFICATIONS,
             )
         )
+    }
+
+    companion object {
+        private const val CROWN_PIXELS_PER_ZOOM = 110f
     }
 }
