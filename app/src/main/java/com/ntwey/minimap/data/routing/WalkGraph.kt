@@ -2,8 +2,24 @@ package com.ntwey.minimap.data.routing
 
 import com.ntwey.minimap.data.tiles.MercatorMath
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 data class LatLon(val lat: Double, val lon: Double)
+
+/**
+ * Projection of an arbitrary GPS coordinate onto the closest walkable street segment `(u, v)`.
+ */
+data class EdgeSnap(
+    val u: Int,
+    val v: Int,
+    val projected: LatLon,
+    val distanceToEdgeMeters: Double,
+    val distToUMeters: Double,
+    val distToVMeters: Double,
+)
 
 /**
  * Compact, GC-friendly offline pedestrian street graph loaded from `<city>_walk_graph.json`.
@@ -46,8 +62,97 @@ class WalkGraph(
         return bestIdx
     }
 
+    /**
+     * Project `(lat, lon)` onto the nearest walkable street edge within [maxSnapMeters].
+     * Snapping to edges rather than raw vertices prevents backwards U-turn arrows on long blocks.
+     */
+    fun findNearestEdge(lat: Double, lon: Double, maxSnapMeters: Double = 350.0): EdgeSnap? {
+        if (nodeCount == 0) return null
+
+        val mPerDegLat = 111_320.0
+        val mPerDegLon = 111_320.0 * cos(Math.toRadians(lat)).coerceAtLeast(0.01)
+        val maxDegLat = (maxSnapMeters / 111_000.0) * 1.4
+        val maxDegLon = maxDegLat * 2.5
+
+        var bestU = -1
+        var bestV = -1
+        var bestProjLat = lat
+        var bestProjLon = lon
+        var bestDist = maxSnapMeters
+        var bestT = 0.0
+        var bestEdgeWeight = 0.0
+
+        for (u in 0 until nodeCount) {
+            val uLat = nodeLats[u]
+            val uLon = nodeLons[u]
+            val startEdge = adjOffsets[u]
+            val endEdge = adjOffsets[u + 1]
+
+            for (edgeIdx in startEdge until endEdge) {
+                val v = adjNeighbors[edgeIdx]
+                // Visit each undirected edge once
+                if (v <= u) continue
+
+                val vLat = nodeLats[v]
+                val vLon = nodeLons[v]
+
+                // Fast bounding-box rejection before any projection math
+                if (lat < min(uLat, vLat) - maxDegLat || lat > max(uLat, vLat) + maxDegLat) continue
+                if (lon < min(uLon, vLon) - maxDegLon || lon > max(uLon, vLon) + maxDegLon) continue
+
+                val ax = (uLon - lon) * mPerDegLon
+                val ay = (uLat - lat) * mPerDegLat
+                val bx = (vLon - lon) * mPerDegLon
+                val by = (vLat - lat) * mPerDegLat
+                val dx = bx - ax
+                val dy = by - ay
+                val lenSq = dx * dx + dy * dy
+                val t = if (lenSq <= 1e-9) 0.0 else (-(ax * dx + ay * dy) / lenSq).coerceIn(0.0, 1.0)
+                val cx = ax + dx * t
+                val cy = ay + dy * t
+                val dist = sqrt(cx * cx + cy * cy)
+
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestU = u
+                    bestV = v
+                    bestT = t
+                    bestProjLat = uLat + (vLat - uLat) * t
+                    bestProjLon = uLon + (vLon - uLon) * t
+                    bestEdgeWeight = adjWeightsMeters[edgeIdx].toDouble()
+                }
+            }
+        }
+
+        if (bestU == -1) {
+            val fallback = findNearestNode(lat, lon, maxSnapMeters)
+            if (fallback == -1) return null
+            val pt = nodeLatLon(fallback)
+            val d = MercatorMath.haversineMeters(lat, lon, pt.lat, pt.lon)
+            return EdgeSnap(
+                u = fallback,
+                v = fallback,
+                projected = pt,
+                distanceToEdgeMeters = d,
+                distToUMeters = 0.0,
+                distToVMeters = 0.0,
+            )
+        }
+
+        val edgeLen = bestEdgeWeight.coerceAtLeast(1.0)
+        return EdgeSnap(
+            u = bestU,
+            v = bestV,
+            projected = LatLon(bestProjLat, bestProjLon),
+            distanceToEdgeMeters = bestDist,
+            distToUMeters = edgeLen * bestT,
+            distToVMeters = edgeLen * (1.0 - bestT),
+        )
+    }
+
     companion object {
-        private val NUMBER_REGEX = Regex("-?\\d+(?:\\.\\d+)?")
+        // Supports standard decimals and scientific notation (e.g. 1.2e-05 near 0 deg lat/lon)
+        private val NUMBER_REGEX = Regex("-?\\d+(?:\\.\\d+)?(?:[eE][+-]?\\d+)?")
 
         /**
          * Parse `{"nodes":[[lat,lon],...],"edges":[[u,v,dist_m],...]}` produced by `tools/build_walk_graph.py`.
@@ -68,7 +173,7 @@ class WalkGraph(
                 lons[i] = nodeNumbers[i * 2 + 1]
             }
 
-            val edgeNumbers = NUMBER_REGEX.findAll(edgesSection).map { it.value.toInt() }.toList()
+            val edgeNumbers = NUMBER_REGEX.findAll(edgesSection).map { it.value.toDouble().toInt() }.toList()
             val edgeCount = edgeNumbers.size / 3
             val degree = IntArray(n)
             val edgeU = IntArray(edgeCount)
