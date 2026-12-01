@@ -3,6 +3,7 @@ package com.ntwey.minimap.data
 import android.content.Context
 import com.ntwey.minimap.data.db.MinimapDao
 import com.ntwey.minimap.data.db.PoiEntity
+import com.ntwey.minimap.data.routing.WalkGraph
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -10,8 +11,8 @@ import org.json.JSONArray
 import java.io.File
 
 /**
- * Discovers pushed `.mbtiles` and `pois.json` files inside the app's private external
- * `files/maps/` directory (`/sdcard/Android/data/com.ntwey.minimap/files/maps/`).
+ * Discovers pushed `.mbtiles`, `pois.json`, and `walk_graph.json` files inside the app's
+ * private external `files/maps/` directory (`/sdcard/Android/data/com.ntwey.minimap/files/maps/`).
  */
 class CityPackLoader(
     private val context: Context,
@@ -20,6 +21,7 @@ class CityPackLoader(
     data class LoadedCityPack(
         val mapsDir: File,
         val reader: MBTilesReader?,
+        val walkGraph: WalkGraph?,
         val importedPoiCount: Int,
         val initialLat: Double,
         val initialLon: Double,
@@ -46,9 +48,22 @@ class CityPackLoader(
             runCatching { MBTilesReader(it) }.getOrNull()
         }
 
-        // Import any *pois*.json files without overwriting existing discovery timestamps
+        // Load optional pedestrian walk graph (*walk_graph*.json) for offline A* street routing
+        val walkGraphFile = dir.listFiles { f ->
+            f.isFile &&
+                f.extension.equals("json", ignoreCase = true) &&
+                f.name.contains("walk_graph", ignoreCase = true)
+        }?.sortedBy { it.name }?.firstOrNull()
+
+        val walkGraph = walkGraphFile?.let {
+            runCatching { WalkGraph.fromJson(it.readText()) }.getOrNull()
+        }
+
+        // Import POI JSON files (excluding walk_graph files) without overwriting discovery state
         val poiFiles = dir.listFiles { f ->
-            f.isFile && f.extension.equals("json", ignoreCase = true)
+            f.isFile &&
+                f.extension.equals("json", ignoreCase = true) &&
+                !f.name.contains("walk_graph", ignoreCase = true)
         }?.sortedBy { it.name }.orEmpty()
 
         var imported = 0
@@ -73,6 +88,7 @@ class CityPackLoader(
         LoadedCityPack(
             mapsDir = dir,
             reader = reader,
+            walkGraph = walkGraph,
             importedPoiCount = imported,
             initialLat = initialLat,
             initialLon = initialLon,

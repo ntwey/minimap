@@ -31,10 +31,13 @@ fun AmbientMinimapView(
     state: MinimapUiState,
     modifier: Modifier = Modifier,
 ) {
+    val activeRoute = state.activeRoute
     val nearest = state.nearestUndiscovered
-    val bearingToNearest = nearest?.let { (poi, _) ->
+    val pointerBearing = state.nextStepBearingDegrees ?: nearest?.let { (poi, _) ->
         MercatorMath.bearingDegrees(state.lat, state.lon, poi.lat, poi.lon)
     }
+    val distanceMeters = activeRoute?.totalDistanceMeters ?: nearest?.second
+    val isStreetGuidance = activeRoute != null
 
     Box(
         modifier = modifier
@@ -53,15 +56,19 @@ fun AmbientMinimapView(
                 style = Stroke(width = 1.5f),
             )
 
-            if (bearingToNearest != null) {
-                rotate(degrees = bearingToNearest, pivot = center) {
+            if (pointerBearing != null) {
+                rotate(degrees = pointerBearing, pivot = center) {
                     val pointer = Path().apply {
                         moveTo(center.x, center.y - radius + 4f)
                         lineTo(center.x + 8f, center.y - radius + 20f)
                         lineTo(center.x - 8f, center.y - radius + 20f)
                         close()
                     }
-                    drawPath(pointer, color = Color(0xFFB89640), style = Stroke(width = 2f))
+                    drawPath(
+                        pointer,
+                        color = if (isStreetGuidance) Color(0xFF38BDF8) else Color(0xFFB89640),
+                        style = Stroke(width = 2f),
+                    )
                 }
             }
         }
@@ -71,16 +78,17 @@ fun AmbientMinimapView(
             verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier.padding(24.dp),
         ) {
-            if (nearest != null) {
-                val meters = nearest.second.roundToInt()
+            if (distanceMeters != null) {
+                val meters = distanceMeters.roundToInt()
                 val distLabel = if (meters >= 1000) {
                     "%.1f km".format(meters / 1000.0)
                 } else {
                     "$meters m"
                 }
+                val prefix = if (isStreetGuidance) "→" else "?"
                 Text(
-                    text = "?  $distLabel",
-                    color = Color(0xFFC8A951),
+                    text = "$prefix  $distLabel",
+                    color = if (isStreetGuidance) Color(0xFF7DD3FC) else Color(0xFFC8A951),
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Medium,
                 )
