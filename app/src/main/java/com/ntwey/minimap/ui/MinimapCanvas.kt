@@ -4,17 +4,13 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -29,7 +25,6 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.input.rotary.onRotaryScrollEvent
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import com.ntwey.minimap.data.tiles.MBTilesReader
@@ -58,20 +53,13 @@ private const val FOG_REVEAL_RADIUS_METERS = 50.0
  * 2. Offscreen masked layer: soft radial fog-of-war clearings combined with `SrcIn`/`SrcAtop`
  *    so offline `.mbtiles` only appear inside explored areas.
  * 3. Unmasked HUD overlay: gold `?` sightseeing markers, off-screen rim chevrons, bezel ring & player arrow.
- * 4. Pixel Watch 3 rotating crown zoom via `onRotaryScrollEvent`.
  */
 @Composable
 fun MinimapCanvas(
     state: MinimapUiState,
     tileReader: MBTilesReader?,
-    onCrownZoomDelta: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val focusRequester = remember { FocusRequester() }
-    LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
-    }
-
     val questionPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.parseColor("#E8B949")
@@ -98,16 +86,7 @@ fun MinimapCanvas(
         modifier = modifier
             .fillMaxSize()
             .clip(CircleShape)
-            .background(Color.Black)
-            .focusRequester(focusRequester)
-            .focusable()
-            .onRotaryScrollEvent { event ->
-                val delta = (-event.verticalScrollPixels / 140f).coerceIn(-0.55f, 0.55f)
-                if (delta != 0f) {
-                    onCrownZoomDelta(delta)
-                }
-                true
-            },
+            .background(Color.Black),
     ) {
         // Pass 1: Offscreen fog-masked map layer (unvisited pixels stay transparent -> pure OLED black)
         Canvas(

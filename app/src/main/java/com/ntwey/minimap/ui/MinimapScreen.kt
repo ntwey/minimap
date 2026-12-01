@@ -37,7 +37,6 @@ fun MinimapScreen(
     isAmbient: Boolean,
     hasLocationPermission: Boolean,
     onRequestPermission: () -> Unit,
-    onCrownZoomDelta: (Float) -> Unit,
     onToggleHeadingUp: () -> Unit,
     onToggleSimWalk: () -> Unit,
 ) {
@@ -54,10 +53,9 @@ fun MinimapScreen(
         MinimapCanvas(
             state = state,
             tileReader = tileReader,
-            onCrownZoomDelta = onCrownZoomDelta,
         )
 
-        // Top discovery progress pill
+        // Top discovery progress & live zoom pill
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -67,7 +65,7 @@ fun MinimapScreen(
                 .padding(horizontal = 10.dp, vertical = 3.dp),
         ) {
             Text(
-                text = "? ${state.discoveredCount}/${state.totalPoiCount}",
+                text = "? ${state.discoveredCount}/${state.totalPoiCount} · Z%.1f".format(state.zoom),
                 color = GoldAccent,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
