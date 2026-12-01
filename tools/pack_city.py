@@ -237,6 +237,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default="com.ntwey.minimap",
         help="Wear OS applicationId for adb push (default: com.ntwey.minimap).",
     )
+    parser.add_argument(
+        "--overpass-url",
+        default=None,
+        help="Optional custom Overpass API interpreter URL (overrides default mirror rotation).",
+    )
+    parser.add_argument(
+        "--source",
+        choices=("auto", "overpass", "osm-api"),
+        default="auto",
+        help="Data backend: auto (Overpass with official OSM API fallback), overpass, or osm-api.",
+    )
     return parser
 
 
@@ -284,16 +295,38 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Tile plan:   {est_tiles} tiles (zooms {zooms}, format={args.format})")
     print("=" * 60)
 
+    overpass_endpoints = [args.overpass_url] if args.overpass_url else None
+    shared_osm_api_data: dict | None = None
+
+    if args.source == "osm-api" and args.raw_pois_osm is None and args.raw_map_osm is None:
+        print("\nDownloading full OSM area via official api.openstreetmap.org (used for both POIs & tiles)...")
+        shared_osm_api_data = fp.fetch_osm_map_api(bbox)
+
     # --- Step 1: Sightseeing '?' POIs ---
     if not args.skip_pois:
         print("\n[1/2] Fetching sightseeing '?' POIs...")
         if args.raw_pois_osm is not None:
             raw_pois = json.loads(args.raw_pois_osm.read_text(encoding="utf-8"))
+        elif shared_osm_api_data is not None:
+            raw_pois = shared_osm_api_data
         else:
             poi_query = fp.build_overpass_query(bbox, density=args.density)
-            raw_pois = fp.fetch_overpass(poi_query)
+            try:
+                raw_pois = fp.fetch_overpass(poi_query, endpoints=overpass_endpoints)
+            except RuntimeError as exc:
+                if args.source == "overpass":
+                    raise
+                print(
+                    f"Overpass mirrors unavailable ({exc}).\n"
+                    "Falling back to official OpenStreetMap /api/0.6/map.json "
+                    "(will reuse this download for both POIs and map tiles)..."
+                )
+                shared_osm_api_data = fp.fetch_osm_map_api(bbox)
+                raw_pois = shared_osm_api_data
 
-        candidates = fp.extract_candidates(raw_pois, preferred_lang=args.lang)
+        candidates = fp.extract_candidates(
+            raw_pois, preferred_lang=args.lang, density=args.density
+        )
         final_pois = fp.deduplicate_pois(
             candidates,
             min_distance_m=args.min_distance_m,
@@ -309,6 +342,15 @@ def main(argv: list[str] | None = None) -> int:
 
     # --- Step 2: Offline Dark-OLED Map Tiles (.mbtiles) ---
     if not args.skip_tiles:
+        if (
+            not args.skip_pois
+            and args.raw_map_osm is None
+            and args.tile_url is None
+            and shared_osm_api_data is None
+        ):
+            # Brief breather so public Overpass mirrors don't throttle back-to-back calls
+            import time
+            time.sleep(2.0)
         print("\n[2/2] Building dark-OLED .mbtiles...")
         if est_tiles > args.max_tiles:
             raise RuntimeError(
@@ -341,6 +383,7 @@ def main(argv: list[str] | None = None) -> int:
                 center=None,
                 radius_km=args.radius_km,
                 raw_osm=args.raw_map_osm,
+                preloaded_osm_data=shared_osm_api_data,
                 zooms=args.zooms,
                 format=args.format,
                 scale=args.scale,
@@ -349,6 +392,8 @@ def main(argv: list[str] | None = None) -> int:
                 name=slug,
                 output=mbtiles_path,
                 package_id=args.package_id,
+                overpass_url=args.overpass_url,
+                source=args.source,
             )
             bm.cmd_render(render_args)
 

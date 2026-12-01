@@ -30,8 +30,10 @@ from typing import Any
 USER_AGENT = "MinimapWearOS-POIFetcher/1.0 (+https://github.com/ntwey/minimap)"
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OVERPASS_ENDPOINTS = (
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+    "https://lz4.overpass-api.de/api/interpreter",
 )
 
 EARTH_RADIUS_M = 6_371_000.0
@@ -155,8 +157,45 @@ class GeocodedPlace:
     bbox: BoundingBox
 
 
+PHOTON_URL = "https://photon.komoot.io/api/"
+
+
+def _geocode_via_photon(city: str, timeout: int = 20) -> GeocodedPlace:
+    params = urllib.parse.urlencode({"q": city, "limit": 1})
+    req = urllib.request.Request(
+        f"{PHOTON_URL}?{params}",
+        headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    features = data.get("features") or []
+    if not features:
+        raise RuntimeError(f"City not found via Photon: {city!r}")
+
+    feat = features[0]
+    lon, lat = (float(v) for v in feat["geometry"]["coordinates"])
+    props = feat.get("properties") or {}
+    extent = props.get("extent")
+    if extent and len(extent) == 4:
+        # Photon extent order: [west, north, east, south]
+        west, north, east, south = (float(v) for v in extent)
+        bbox = BoundingBox(south=south, west=west, north=north, east=east)
+        bbox.validate()
+    else:
+        bbox = bbox_from_center(lat, lon, radius_km=3.0)
+
+    label_parts = [p for p in (props.get("name"), props.get("state"), props.get("country")) if p]
+    return GeocodedPlace(
+        display_name=", ".join(label_parts) or city,
+        center_lat=lat,
+        center_lon=lon,
+        bbox=bbox,
+    )
+
+
 def geocode_city_details(city: str, timeout: int = 20) -> GeocodedPlace:
-    """Resolve a city name to display name, center coordinates, and bounding box via Nominatim."""
+    """Resolve a city name to display name, center coordinates, and bounding box (Nominatim + Photon fallback)."""
     params = urllib.parse.urlencode(
         {
             "q": city,
@@ -169,24 +208,25 @@ def geocode_city_details(city: str, timeout: int = 20) -> GeocodedPlace:
         f"{NOMINATIM_URL}?{params}",
         headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        results = json.loads(resp.read().decode("utf-8"))
-
-    if not results:
-        raise RuntimeError(f"City not found via Nominatim: {city!r}")
-
-    top = results[0]
-    south, north, west, east = (float(v) for v in top["boundingbox"])
-    bbox = BoundingBox(south=south, west=west, north=north, east=east)
-    bbox.validate()
-    center_lat = float(top.get("lat", (south + north) / 2.0))
-    center_lon = float(top.get("lon", (west + east) / 2.0))
-    return GeocodedPlace(
-        display_name=top.get("display_name", city),
-        center_lat=center_lat,
-        center_lon=center_lon,
-        bbox=bbox,
-    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            results = json.loads(resp.read().decode("utf-8"))
+        if not results:
+            raise RuntimeError(f"City not found via Nominatim: {city!r}")
+        top = results[0]
+        south, north, west, east = (float(v) for v in top["boundingbox"])
+        bbox = BoundingBox(south=south, west=west, north=north, east=east)
+        bbox.validate()
+        center_lat = float(top.get("lat", (south + north) / 2.0))
+        center_lon = float(top.get("lon", (west + east) / 2.0))
+        return GeocodedPlace(
+            display_name=top.get("display_name", city),
+            center_lat=center_lat,
+            center_lon=center_lon,
+            bbox=bbox,
+        )
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError):
+        return _geocode_via_photon(city, timeout=timeout)
 
 
 def geocode_city(city: str, timeout: int = 20) -> tuple[str, BoundingBox]:
@@ -216,45 +256,76 @@ def bbox_for_pois(pois: list[PoiCandidate], padding_m: float = 350.0) -> Boundin
     return bbox
 
 
-def build_overpass_query(bbox: BoundingBox, density: str = "curated", timeout: int = 60) -> str:
-    """Build an Overpass QL query tuned for sightseeing '?' discovery markers."""
-    box = bbox.to_overpass_str()
-    tourism_regex = "^(attraction|viewpoint|museum|artwork|gallery)$"
-    historic_regex = "^(monument|castle|ruins|city_gate|memorial|archaeological_site|tower|palace)$"
+CURATED_TOURISM = {"attraction", "viewpoint", "museum", "artwork", "gallery"}
+CURATED_HISTORIC = {
+    "monument",
+    "castle",
+    "ruins",
+    "city_gate",
+    "memorial",
+    "archaeological_site",
+    "tower",
+    "palace",
+}
+BALANCED_TOURISM_NO_WIKI = {"attraction", "viewpoint", "museum"}
+BALANCED_HISTORIC_NO_WIKI = {"castle", "monument", "ruins", "city_gate", "palace", "tower"}
+
+
+def matches_density(tags: dict[str, str], density: str = "all") -> bool:
+    """Filter OSM elements locally by sightseeing density mode (keeps Overpass queries tiny & fast)."""
+    tourism = tags.get("tourism", "").lower()
+    historic = tags.get("historic", "").lower()
+    has_wiki = bool(tags.get("wikidata") or tags.get("wikipedia"))
+
+    is_sightseeing = (tourism in CURATED_TOURISM) or (historic in CURATED_HISTORIC)
+    if not is_sightseeing:
+        return False
 
     if density == "curated":
-        clauses = [
-            f'  nwr["tourism"~"{tourism_regex}"]["name"]["wikidata"]({box});',
-            f'  nwr["tourism"~"{tourism_regex}"]["name"]["wikipedia"]({box});',
-            f'  nwr["historic"~"{historic_regex}"]["name"]["wikidata"]({box});',
-            f'  nwr["historic"~"{historic_regex}"]["name"]["wikipedia"]({box});',
-            f'  nwr["amenity"="fountain"]["name"]["wikidata"]({box});',
-        ]
-    elif density == "balanced":
-        clauses = [
-            f'  nwr["tourism"~"^(viewpoint|museum|attraction)$"]["name"]({box});',
-            f'  nwr["tourism"~"^(artwork|gallery)$"]["name"]["wikidata"]({box});',
-            f'  nwr["historic"~"^(castle|monument|ruins|city_gate|palace)$"]["name"]({box});',
-            f'  nwr["historic"~"^(memorial|archaeological_site|tower)$"]["name"]["wikidata"]({box});',
-        ]
-    elif density == "all":
-        clauses = [
-            f'  nwr["tourism"~"{tourism_regex}"]["name"]({box});',
-            f'  nwr["historic"~"{historic_regex}"]["name"]({box});',
-        ]
-    else:
+        return has_wiki
+    if density == "balanced":
+        return (
+            has_wiki
+            or tourism in BALANCED_TOURISM_NO_WIKI
+            or historic in BALANCED_HISTORIC_NO_WIKI
+        )
+    if density == "all":
+        return True
+    raise ValueError(f"Unsupported density mode: {density!r}")
+
+
+def build_overpass_query(bbox: BoundingBox, density: str = "curated", timeout: int = 30) -> str:
+    """Build a fast 4-clause key-only Overpass QL query; density filtering runs locally in Python."""
+    if density not in ("curated", "balanced", "all"):
         raise ValueError(f"Unsupported density mode: {density!r}")
+    box = bbox.to_overpass_str()
+    return (
+        f"[out:json][timeout:{timeout}];\n"
+        "(\n"
+        f'  node["tourism"]({box});\n'
+        f'  way["tourism"]({box});\n'
+        f'  node["historic"]({box});\n'
+        f'  way["historic"]({box});\n'
+        ");\n"
+        "out center tags;"
+    )
 
-    body = "\n".join(clauses)
-    return f"[out:json][timeout:{timeout}];\n(\n{body}\n);\nout center tags;"
+
+OSM_MAP_API_URL = "https://api.openstreetmap.org/api/0.6/map.json"
 
 
-def fetch_overpass(query: str, timeout: int = 90) -> dict[str, Any]:
-    """Execute an Overpass QL query with automatic mirror fallback."""
+def fetch_overpass(
+    query: str,
+    timeout: int = 35,
+    endpoints: tuple[str, ...] | list[str] | None = None,
+) -> dict[str, Any]:
+    """Execute an Overpass QL query with automatic mirror fallback and transient retry."""
     encoded = urllib.parse.urlencode({"data": query}).encode("utf-8")
-    last_error: Exception | None = None
+    targets = tuple(endpoints) if endpoints else OVERPASS_ENDPOINTS
+    errors: list[str] = []
 
-    for endpoint in OVERPASS_ENDPOINTS:
+    for endpoint in targets:
+        print(f"  -> Querying {endpoint} ...")
         for attempt in range(2):
             req = urllib.request.Request(
                 endpoint,
@@ -266,20 +337,156 @@ def fetch_overpass(query: str, timeout: int = 90) -> dict[str, Any]:
                     "Accept": "application/json",
                 },
             )
+            t0 = time.monotonic()
             try:
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    data = json.loads(raw)
+                    if "elements" not in data:
+                        raise RuntimeError("Overpass response missing 'elements' field")
+                    return data
             except urllib.error.HTTPError as exc:
-                last_error = exc
-                if exc.code in (429, 504, 503) and attempt == 0:
-                    time.sleep(3.0)
+                elapsed = time.monotonic() - t0
+                if exc.code in (429, 503, 504) and attempt == 0 and elapsed < 12.0:
+                    print(f"     Mirror busy (HTTP {exc.code}), retrying in 2s...")
+                    time.sleep(2.0)
                     continue
+                msg = f"{endpoint} -> HTTP {exc.code} {exc.reason}"
+                print(f"     Mirror failed ({exc.code}), trying next...")
+                errors.append(msg)
                 break
-            except (urllib.error.URLError, TimeoutError) as exc:
-                last_error = exc
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, RuntimeError) as exc:
+                msg = f"{endpoint} -> {exc}"
+                print(f"     Mirror failed ({exc}), trying next...")
+                errors.append(msg)
                 break
 
-    raise RuntimeError(f"All Overpass API endpoints failed: {last_error}") from last_error
+    detail = "; ".join(errors)
+    raise RuntimeError(f"All Overpass API endpoints failed: {detail}")
+
+
+def convert_osm_api_elements(raw_elements: list[dict[str, Any]]) -> dict[str, Any]:
+    """Convert raw OSM /api/0.6/map.json elements into Overpass-compatible elements.
+
+    Resolves way node IDs into inline `geometry` and `center` dicts so both
+    `extract_candidates()` and `build_mbtiles.parse_osm_geometry()` can consume them.
+    """
+    node_coords: dict[int, tuple[float, float]] = {}
+    tagged_nodes: dict[int, dict[str, Any]] = {}
+    tagged_ways: dict[int, dict[str, Any]] = {}
+
+    for elem in raw_elements:
+        etype = elem.get("type")
+        eid = elem.get("id")
+        if etype == "node" and eid is not None and "lat" in elem and "lon" in elem:
+            node_coords[eid] = (float(elem["lat"]), float(elem["lon"]))
+            if elem.get("tags"):
+                tagged_nodes[eid] = elem
+        elif etype == "way" and eid is not None and elem.get("tags") and elem.get("nodes"):
+            tagged_ways[eid] = elem
+
+    out_elements: list[dict[str, Any]] = list(tagged_nodes.values())
+    for way in tagged_ways.values():
+        geom = [
+            {"lat": node_coords[nid][0], "lon": node_coords[nid][1]}
+            for nid in way["nodes"]
+            if nid in node_coords
+        ]
+        if not geom:
+            continue
+        avg_lat = sum(pt["lat"] for pt in geom) / len(geom)
+        avg_lon = sum(pt["lon"] for pt in geom) / len(geom)
+        out_elements.append(
+            {
+                "type": "way",
+                "id": way["id"],
+                "tags": way["tags"],
+                "geometry": geom,
+                "center": {"lat": avg_lat, "lon": avg_lon},
+            }
+        )
+
+    return {"elements": out_elements}
+
+
+def fetch_osm_map_api(
+    bbox: BoundingBox,
+    chunk_deg_lat: float = 0.014,
+    chunk_deg_lon: float = 0.020,
+    max_requests: int = 24,
+    timeout: int = 30,
+) -> dict[str, Any]:
+    """Fetch OSM data directly from OpenStreetMap's official /api/0.6/map.json cgimap endpoint.
+
+    Automatically splits the bounding box into small polite chunks (and subdivides any dense
+    chunk that exceeds OSM's 50,000-node per-request cap).
+    """
+    lat_steps = max(1, math.ceil((bbox.north - bbox.south) / chunk_deg_lat))
+    lon_steps = max(1, math.ceil((bbox.east - bbox.west) / chunk_deg_lon))
+    d_lat = (bbox.north - bbox.south) / lat_steps
+    d_lon = (bbox.east - bbox.west) / lon_steps
+
+    queue: list[tuple[BoundingBox, int]] = []
+    for i in range(lat_steps):
+        for j in range(lon_steps):
+            sub = BoundingBox(
+                south=bbox.south + i * d_lat,
+                west=bbox.west + j * d_lon,
+                north=min(bbox.north, bbox.south + (i + 1) * d_lat),
+                east=min(bbox.east, bbox.west + (j + 1) * d_lon),
+            )
+            queue.append((sub, 0))
+
+    if len(queue) > max_requests:
+        raise RuntimeError(
+            f"Area is too large for OSM /api/0.6/map fallback ({len(queue)} chunks > {max_requests}). "
+            "Reduce --radius-km or wait for Overpass mirrors."
+        )
+
+    print(f"  -> Fetching OSM data via official api.openstreetmap.org ({len(queue)} chunk(s))...")
+    raw_elements: list[dict[str, Any]] = []
+    requests_made = 0
+
+    while queue:
+        sub, depth = queue.pop(0)
+        if requests_made >= max_requests:
+            raise RuntimeError(
+                f"Exceeded safety limit of {max_requests} OSM map API chunks; try a smaller --radius-km."
+            )
+        bbox_param = f"{sub.west:.6f},{sub.south:.6f},{sub.east:.6f},{sub.north:.6f}"
+        url = f"{OSM_MAP_API_URL}?bbox={bbox_param}"
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
+        )
+        requests_made += 1
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                raw_elements.extend(data.get("elements", []))
+                print(
+                    f"     Chunk {requests_made} OK "
+                    f"({len(data.get('elements', []))} elements, remaining={len(queue)})"
+                )
+        except urllib.error.HTTPError as exc:
+            if exc.code == 400 and depth < 3:
+                # Dense downtown chunk exceeded 50,000 nodes -> subdivide into 4 quadrants
+                mid_lat = (sub.south + sub.north) / 2.0
+                mid_lon = (sub.west + sub.east) / 2.0
+                print("     Chunk exceeded 50k nodes, subdividing into 4 smaller quadrants...")
+                queue = [
+                    (BoundingBox(sub.south, sub.west, mid_lat, mid_lon), depth + 1),
+                    (BoundingBox(sub.south, mid_lon, mid_lat, sub.east), depth + 1),
+                    (BoundingBox(mid_lat, sub.west, sub.north, mid_lon), depth + 1),
+                    (BoundingBox(mid_lat, mid_lon, sub.north, sub.east), depth + 1),
+                ] + queue
+                continue
+            raise RuntimeError(f"OSM map API failed on {bbox_param}: HTTP {exc.code}") from exc
+
+        if queue:
+            time.sleep(0.4)
+
+    return convert_osm_api_elements(raw_elements)
 
 
 def normalize_category(tags: dict[str, str]) -> str:
@@ -316,7 +523,10 @@ def build_hint(tags: dict[str, str], category: str) -> str:
             return truncate_text(tags[key])
 
     parts: list[str] = []
-    subtype = tags.get("historic") or tags.get("tourism") or tags.get("artwork_type")
+    historic_sub = tags.get("historic")
+    if historic_sub in ("yes", "building"):
+        historic_sub = None
+    subtype = historic_sub or tags.get("tourism") or tags.get("artwork_type")
     if subtype and subtype not in ("yes", "attraction"):
         parts.append(subtype.replace("_", " ").capitalize())
     else:
@@ -352,6 +562,7 @@ def score_poi(tags: dict[str, str], category: str) -> int:
 def extract_candidates(
     overpass_data: dict[str, Any],
     preferred_lang: str | None = None,
+    density: str = "all",
 ) -> list[PoiCandidate]:
     """Convert raw Overpass elements into validated PoiCandidate records."""
     candidates: list[PoiCandidate] = []
@@ -359,6 +570,9 @@ def extract_candidates(
 
     for elem in overpass_data.get("elements", []):
         tags: dict[str, str] = elem.get("tags") or {}
+        if not matches_density(tags, density=density):
+            continue
+
         name = (
             tags.get(f"name:{preferred_lang}") if preferred_lang else None
         ) or tags.get("name")
@@ -496,6 +710,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default="com.ntwey.minimap",
         help="Wear OS applicationId used in the printed adb push hint.",
     )
+    parser.add_argument(
+        "--overpass-url",
+        default=None,
+        help="Optional custom Overpass API interpreter URL (overrides default mirror rotation).",
+    )
+    parser.add_argument(
+        "--source",
+        choices=("auto", "overpass", "osm-api"),
+        default="auto",
+        help="Data backend: auto (Overpass with official OSM API fallback), overpass, or osm-api.",
+    )
     return parser
 
 
@@ -538,11 +763,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Area: {area_label}")
         print(f"Center coordinates: {center_coords[0]:.6f},{center_coords[1]:.6f}")
         print(f"Query bounding box: {resolved_bbox.to_overpass_str()} (density={args.density})")
-        query = build_overpass_query(resolved_bbox, density=args.density)
-        print("Querying Overpass API...")
-        raw_data = fetch_overpass(query)
+        endpoints = [args.overpass_url] if args.overpass_url else None
+        if args.source == "osm-api":
+            raw_data = fetch_osm_map_api(resolved_bbox)
+        else:
+            query = build_overpass_query(resolved_bbox, density=args.density)
+            print("Querying Overpass API...")
+            try:
+                raw_data = fetch_overpass(query, endpoints=endpoints)
+            except RuntimeError as exc:
+                if args.source == "overpass":
+                    raise
+                print(
+                    f"Overpass mirrors unavailable ({exc}).\n"
+                    "Falling back to official OpenStreetMap /api/0.6/map.json..."
+                )
+                raw_data = fetch_osm_map_api(resolved_bbox)
 
-    candidates = extract_candidates(raw_data, preferred_lang=args.lang)
+    candidates = extract_candidates(
+        raw_data, preferred_lang=args.lang, density=args.density
+    )
     final_pois = deduplicate_pois(
         candidates,
         min_distance_m=args.min_distance_m,

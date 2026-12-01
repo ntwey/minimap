@@ -41,14 +41,19 @@ class TestGeoHelpers(unittest.TestCase):
 class TestOverpassQueryAndParsing(unittest.TestCase):
     def test_build_overpass_query_densities(self) -> None:
         bbox = fp.BoundingBox(47.34, 8.48, 47.41, 8.58)
-        q_curated = fp.build_overpass_query(bbox, density="curated")
-        q_balanced = fp.build_overpass_query(bbox, density="balanced")
-        q_all = fp.build_overpass_query(bbox, density="all")
+        query = fp.build_overpass_query(bbox, density="curated")
+        self.assertIn('node["tourism"]', query)
+        self.assertIn('way["historic"]', query)
+        self.assertIn('out center tags;', query)
+        self.assertNotIn("~", query)
 
-        self.assertIn('["wikidata"]', q_curated)
-        self.assertIn('out center tags;', q_curated)
-        self.assertIn('viewpoint|museum|attraction', q_balanced)
-        self.assertNotIn('["wikidata"]', q_all)
+        # Verify local density filtering excludes non-sightseeing tourism (e.g. hotels)
+        self.assertFalse(fp.matches_density({"tourism": "hotel", "wikidata": "Q1"}, "all"))
+        self.assertFalse(fp.matches_density({"tourism": "artwork"}, "curated"))
+        self.assertTrue(fp.matches_density({"tourism": "artwork", "wikidata": "Q1"}, "curated"))
+        self.assertTrue(fp.matches_density({"tourism": "viewpoint"}, "balanced"))
+        self.assertFalse(fp.matches_density({"tourism": "artwork"}, "balanced"))
+        self.assertTrue(fp.matches_density({"tourism": "artwork"}, "all"))
 
     def test_extract_candidates_handles_nodes_ways_and_lang(self) -> None:
         sample = {

@@ -31,6 +31,20 @@ class TestPackCity(unittest.TestCase):
         self.assertLess(bbox.west, 7.4478)
         self.assertGreater(bbox.east, 7.4601)
 
+    def test_convert_osm_api_elements_reconstructs_ways_and_centers(self) -> None:
+        raw = [
+            {"type": "node", "id": 1, "lat": 46.9480, "lon": 7.4470, "tags": {"name": "Zytglogge", "historic": "tower"}},
+            {"type": "node", "id": 2, "lat": 46.9490, "lon": 7.4490},
+            {"type": "way", "id": 10, "nodes": [1, 2], "tags": {"highway": "primary", "name": "Kramgasse"}},
+        ]
+        converted = fp.convert_osm_api_elements(raw)
+        elems = converted["elements"]
+        self.assertEqual(len(elems), 2)
+        way = next(e for e in elems if e["type"] == "way")
+        self.assertEqual(len(way["geometry"]), 2)
+        self.assertAlmostEqual(way["center"]["lat"], 46.9485)
+        self.assertAlmostEqual(way["center"]["lon"], 7.4480)
+
     def test_end_to_end_pack_city_offline_bern(self) -> None:
         raw_pois = {
             "elements": [
