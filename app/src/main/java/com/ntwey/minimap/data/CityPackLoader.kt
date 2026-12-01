@@ -45,7 +45,11 @@ class CityPackLoader(
         }?.sortedBy { it.name }?.firstOrNull()
 
         val reader = mbtilesFile?.let {
-            runCatching { MBTilesReader(it) }.getOrNull()
+            runCatching { MBTilesReader(it) }
+                .onFailure { err ->
+                    android.util.Log.e("CityPackLoader", "Failed to open ${it.name}", err)
+                }
+                .getOrNull()
         }
 
         // Load optional pedestrian walk graph (*walk_graph*.json) for offline A* street routing
@@ -56,7 +60,11 @@ class CityPackLoader(
         }?.sortedBy { it.name }?.firstOrNull()
 
         val walkGraph = walkGraphFile?.let {
-            runCatching { WalkGraph.fromJson(it.readText()) }.getOrNull()
+            runCatching { WalkGraph.fromJson(it.readText()) }
+                .onFailure { err ->
+                    android.util.Log.e("CityPackLoader", "Failed to parse ${it.name}", err)
+                }
+                .getOrNull()
         }
 
         // Import POI JSON files (excluding walk_graph files) without overwriting discovery state

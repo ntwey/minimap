@@ -88,6 +88,8 @@ def push_pack_to_watch(
     """Push generated city pack files to a connected Pixel Watch 3 over ADB."""
     remote_dir = f"/sdcard/Android/data/{package_id}/files/maps"
     print(f"\nPushing city pack to Pixel Watch 3 ({remote_dir})...")
+    # Close any open SQLite handle on the watch before overwriting .mbtiles
+    subprocess.run(["adb", "shell", "am", "force-stop", package_id], check=False)
     subprocess.run(["adb", "shell", "mkdir", "-p", remote_dir], check=True)
     for local_file in (mbtiles_path, pois_path, walk_graph_path):
         if local_file is not None and local_file.exists():
@@ -95,7 +97,7 @@ def push_pack_to_watch(
                 ["adb", "push", str(local_file), f"{remote_dir}/{local_file.name}"],
                 check=True,
             )
-    print("Push complete! Restart Minimap on your watch to load the new city pack.")
+    print("Push complete! Open Minimap on your watch to load the updated city pack.")
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
