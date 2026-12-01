@@ -194,13 +194,19 @@ class MBTilesReader(val file: File) : Closeable {
             ).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getBlob(0) else null
             }
+        }.onFailure { err ->
+            Log.w(TAG, "Tile query failed for z=${key.z} x=${key.x} y=${key.y}", err)
         }.getOrNull() ?: return null
 
         val options = BitmapFactory.Options().apply {
             // ARGB_8888 is native to Adreno/Skia for PorterDuff SrcAtop compositing
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val bitmap = BitmapFactory.decodeByteArray(blob, 0, blob.size, options) ?: return null
+        val bitmap = BitmapFactory.decodeByteArray(blob, 0, blob.size, options)
+        if (bitmap == null) {
+            Log.w(TAG, "BitmapFactory failed to decode tile z=${key.z} x=${key.x} y=${key.y} (${blob.size} B)")
+            return null
+        }
         return CachedTile(bitmap = bitmap, imageBitmap = bitmap.asImageBitmap())
     }
 

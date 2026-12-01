@@ -156,4 +156,36 @@ class WalkRouterTest {
         )
         assertFalse(route.isStreetRouted)
     }
+
+    @Test
+    fun parsesLarge2MbWalkGraphQuickly() {
+        val nodeCount = 50_000
+        val sb = StringBuilder(2_000_000)
+        sb.append("{\"nodes\":[")
+        for (i in 0 until nodeCount) {
+            if (i > 0) sb.append(',')
+            sb.append('[')
+            sb.append(46.92 + (i % 500) * 0.0001)
+            sb.append(',')
+            sb.append(7.42 + (i / 500) * 0.0007)
+            sb.append(']')
+        }
+        sb.append("],\"edges\":[")
+        for (i in 0 until nodeCount - 1) {
+            if (i > 0) sb.append(',')
+            sb.append('[').append(i).append(',').append(i + 1).append(",12]")
+        }
+        sb.append("]}")
+        val bytes = sb.toString().toByteArray(Charsets.UTF_8)
+        assertTrue("Expected ~2 MB fixture, got ${bytes.size}", bytes.size > 1_500_000)
+
+        val t0 = System.nanoTime()
+        val graph = WalkGraph.fromUtf8Bytes(bytes)
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+
+        assertEquals(nodeCount, graph.nodeCount)
+        assertEquals(46.92, graph.nodeLats[0], 1e-6)
+        assertEquals(7.42, graph.nodeLons[0], 1e-6)
+        assertTrue("Expected fast <1000ms parse of 2 MB graph, took ${elapsedMs}ms", elapsedMs < 1000L)
+    }
 }
