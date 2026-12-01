@@ -78,7 +78,7 @@ def _quantize(lat: float, lon: float) -> tuple[float, float]:
 
 def build_walk_graph_from_osm(
     osm_data: dict[str, Any],
-    min_segment_m: float = 10.0,
+    min_segment_m: float = 5.0,
 ) -> dict[str, Any]:
     """Convert Overpass `out geom` or converted OSM API elements into a compact walk graph."""
     walkable_polylines: list[list[tuple[float, float]]] = []
