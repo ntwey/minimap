@@ -103,7 +103,10 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     private var packInitialLon: Double = CityPackLoader.DEFAULT_LON
     private var hasLoadedInitialPack: Boolean = false
 
+    @Volatile
     private var lastPackSignature: String? = null
+    private var loadPackJob: Job? = null
+    private var walkGraphJob: Job? = null
     private var simWalkJob: Job? = null
     private var routeJob: Job? = null
     private var fogQueryJob: Job? = null
@@ -119,6 +122,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
      * `files/maps/` changed since last load (e.g. after `adb push`).
      */
     fun reloadCityPackIfChanged() {
+        if (loadPackJob?.isActive == true) return
         viewModelScope.launch(Dispatchers.IO) {
             val sig = computePackSignature()
             if (sig != lastPackSignature) {
@@ -137,16 +141,20 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         preferredLat: Double? = null,
         preferredLon: Double? = null,
     ) {
-        viewModelScope.launch {
+        loadPackJob?.cancel()
+        walkGraphJob?.cancel()
+        loadPackJob = viewModelScope.launch {
             lastPackSignature = computePackSignature()
-            val pack = cityPackLoader.loadCityPack(
+
+            // Stage 1: Open .mbtiles immediately so offline map tiles appear right away
+            val pack = cityPackLoader.openTilePack(
                 preferredLat = preferredLat,
                 preferredLon = preferredLon,
             )
             val previousReader = _tileReader.value
             _tileReader.value = pack.reader
             previousReader?.close()
-            walkGraph = pack.walkGraph
+            walkGraph = null
             lastRoutedPoiId = null
             activeCitySlug = pack.activeCitySlug
             activeBounds = pack.activeBounds
@@ -173,13 +181,31 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                     minZoom = minZ,
                     maxZoom = maxZ,
                     hasOfflineTiles = pack.reader != null,
-                    hasWalkGraph = pack.walkGraph != null,
+                    hasWalkGraph = false,
                     cityName = pack.reader?.metadata?.name ?: "Demo Area",
                 )
             }
             publishPoisWithSimOverlay(dbPois)
             refreshVisibleFogCells()
-            recomputeActiveRoute()
+
+            // Stage 2: Import '?' POIs right after tiles are ready
+            cityPackLoader.importPois(pack)
+
+            // Stage 3: Parse pedestrian walk graph asynchronously in background (never blocks tiles/POIs)
+            val graphFile = pack.walkGraphFile
+            if (graphFile != null) {
+                walkGraphJob = viewModelScope.launch {
+                    val loadedGraph = cityPackLoader.loadWalkGraph(graphFile)
+                    walkGraph = loadedGraph
+                    lastRoutedPoiId = null
+                    _uiState.update { it.copy(hasWalkGraph = loadedGraph != null) }
+                    if (loadedGraph != null) {
+                        recomputeActiveRoute(forceFull = true)
+                    }
+                }
+            } else {
+                recomputeActiveRoute()
+            }
         }
     }
 
@@ -632,6 +658,8 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        loadPackJob?.cancel()
+        walkGraphJob?.cancel()
         simWalkJob?.cancel()
         routeJob?.cancel()
         fogQueryJob?.cancel()

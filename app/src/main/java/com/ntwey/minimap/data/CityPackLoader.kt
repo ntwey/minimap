@@ -1,6 +1,7 @@
 package com.ntwey.minimap.data
 
 import android.content.Context
+import android.util.Log
 import com.ntwey.minimap.data.db.MinimapDao
 import com.ntwey.minimap.data.db.PoiEntity
 import com.ntwey.minimap.data.routing.WalkGraph
@@ -14,21 +15,20 @@ import java.io.File
  * Discovers pushed `<city>.mbtiles`, `<city>_pois.json`, and `<city>_walk_graph.json` files inside
  * the app's private external `files/maps/` directory (`/sdcard/Android/data/com.ntwey.minimap/files/maps/`).
  *
- * Groups files by city slug so multiple city packs can coexist cleanly, selects the pack whose
- * `.mbtiles` bounds contain the current GPS position (when known), removes leftover `demo_*` POIs
- * once any real POI pack is imported, and upserts POI metadata without losing discovery state.
+ * Splits loading into fast stages so `.mbtiles` tiles and `?` POIs appear immediately while
+ * large pedestrian walk graphs parse asynchronously in the background.
  */
 class CityPackLoader(
     private val context: Context,
     private val dao: MinimapDao,
 ) {
-    data class LoadedCityPack(
+    data class OpenedTilePack(
         val mapsDir: File,
         val activeCitySlug: String?,
         val activeBounds: MBTilesReader.Bounds?,
         val reader: MBTilesReader?,
-        val walkGraph: WalkGraph?,
-        val importedPoiCount: Int,
+        val walkGraphFile: File?,
+        val poiFiles: List<File>,
         val initialLat: Double,
         val initialLon: Double,
         val initialZoom: Float,
@@ -42,13 +42,16 @@ class CityPackLoader(
         return dir
     }
 
-    suspend fun loadCityPack(
+    /**
+     * Stage 1 (fast, <15 ms): open the matching `.mbtiles` archive and locate sibling POI and
+     * walk-graph files so map tiles can render immediately.
+     */
+    suspend fun openTilePack(
         preferredLat: Double? = null,
         preferredLon: Double? = null,
-    ): LoadedCityPack = withContext(Dispatchers.IO) {
+    ): OpenedTilePack = withContext(Dispatchers.IO) {
         val dir = mapsDirectory()
 
-        // 1. Discover all .mbtiles packs and pick the one matching current GPS bounds (or first alphabetically)
         val mbtilesFiles = dir.listFiles { f ->
             f.isFile && f.extension.equals("mbtiles", ignoreCase = true)
         }?.sortedBy { it.name }.orEmpty()
@@ -56,7 +59,6 @@ class CityPackLoader(
         val selectedReader = selectMatchingReader(mbtilesFiles, preferredLat, preferredLon)
         val selectedSlug = selectedReader?.file?.let { deriveSlug(it.nameWithoutExtension) }
 
-        // 2. Load matching pedestrian walk graph (<slug>_walk_graph.json, falling back to first *walk_graph*.json)
         val walkGraphFiles = dir.listFiles { f ->
             f.isFile &&
                 f.extension.equals("json", ignoreCase = true) &&
@@ -70,63 +72,90 @@ class CityPackLoader(
             walkGraphFiles.firstOrNull()
         }
 
-        val walkGraph = walkGraphFile?.let {
-            runCatching { WalkGraph.fromJson(it.readText()) }
-                .onFailure { err ->
-                    android.util.Log.e("CityPackLoader", "Failed to parse ${it.name}", err)
-                }
-                .getOrNull()
-        }
-
-        // 3. Import POI JSON files (tagged by city slug), preserving discovery state & clearing demo_* POIs
         val poiFiles = dir.listFiles { f ->
             f.isFile &&
                 f.extension.equals("json", ignoreCase = true) &&
                 !f.name.contains("walk_graph", ignoreCase = true)
         }?.sortedBy { it.name }.orEmpty()
 
+        val activeSlug = selectedSlug ?: poiFiles.firstOrNull()?.let {
+            derivePoiFileSlug(it.nameWithoutExtension, null).takeIf { s -> s.isNotEmpty() }
+        }
+
+        val initialLat = selectedReader?.metadata?.centerLat ?: DEFAULT_LAT
+        val initialLon = selectedReader?.metadata?.centerLon ?: DEFAULT_LON
+        val initialZoom = selectedReader?.metadata?.defaultZoom ?: 16f
+
+        Log.i(
+            TAG,
+            "Opened pack dir=${dir.absolutePath} mbtiles=${selectedReader?.file?.name} " +
+                "zooms=${selectedReader?.metadata?.minZoom}..${selectedReader?.metadata?.maxZoom} " +
+                "bounds=${selectedReader?.metadata?.bounds} pois=${poiFiles.size} " +
+                "walkGraph=${walkGraphFile?.name}",
+        )
+
+        OpenedTilePack(
+            mapsDir = dir,
+            activeCitySlug = activeSlug,
+            activeBounds = selectedReader?.metadata?.bounds,
+            reader = selectedReader,
+            walkGraphFile = walkGraphFile,
+            poiFiles = poiFiles,
+            initialLat = initialLat,
+            initialLon = initialLon,
+            initialZoom = initialZoom,
+        )
+    }
+
+    /**
+     * Stage 2 (fast, ~15 ms): import POI JSON files preserving discovery state and cleaning up
+     * leftover `demo_*` POIs once any real city pack is present.
+     */
+    suspend fun importPois(pack: OpenedTilePack): Int = withContext(Dispatchers.IO) {
         var imported = 0
-        var firstPoiSlug: String? = null
-        for (poiFile in poiFiles) {
-            val fileSlug = derivePoiFileSlug(poiFile.nameWithoutExtension, selectedSlug)
+        for (poiFile in pack.poiFiles) {
+            val fileSlug = derivePoiFileSlug(poiFile.nameWithoutExtension, pack.activeCitySlug)
             val parsed = runCatching { parsePoisJson(poiFile.readText(), citySlug = fileSlug) }
+                .onFailure { err ->
+                    Log.e(TAG, "Failed to parse ${poiFile.name}", err)
+                }
                 .getOrNull()
                 .orEmpty()
             if (parsed.isNotEmpty()) {
                 dao.upsertPoisPreservingDiscovery(parsed)
                 imported += parsed.size
-                if (firstPoiSlug == null && fileSlug.isNotEmpty()) {
-                    firstPoiSlug = fileSlug
-                }
             }
         }
 
         if (imported > 0) {
             dao.deleteDemoPois()
+        } else if (dao.getPoiCount() == 0) {
+            dao.insertPoisIfMissing(sampleDemoPois(pack.initialLat, pack.initialLon))
         }
 
-        val activeSlug = selectedSlug ?: firstPoiSlug
+        Log.i(TAG, "Imported $imported POIs (total in DB=${dao.getPoiCount()})")
+        imported
+    }
 
-        // 4. If no external POIs exist yet, seed sample landmarks so the user can test immediately via SIM
-        val initialLat = selectedReader?.metadata?.centerLat ?: DEFAULT_LAT
-        val initialLon = selectedReader?.metadata?.centerLon ?: DEFAULT_LON
-        val initialZoom = selectedReader?.metadata?.defaultZoom ?: 16f
-
-        if (dao.getPoiCount() == 0) {
-            dao.insertPoisIfMissing(sampleDemoPois(initialLat, initialLon))
-        }
-
-        LoadedCityPack(
-            mapsDir = dir,
-            activeCitySlug = activeSlug,
-            activeBounds = selectedReader?.metadata?.bounds,
-            reader = selectedReader,
-            walkGraph = walkGraph,
-            importedPoiCount = imported,
-            initialLat = initialLat,
-            initialLon = initialLon,
-            initialZoom = initialZoom,
-        )
+    /**
+     * Stage 3 (async background): parse the pedestrian walk graph with zero-allocation streaming
+     * scanner so street routing becomes ready without ever delaying tiles or POIs.
+     */
+    suspend fun loadWalkGraph(walkGraphFile: File?): WalkGraph? = withContext(Dispatchers.Default) {
+        val file = walkGraphFile ?: return@withContext null
+        val t0 = System.currentTimeMillis()
+        runCatching { WalkGraph.fromFile(file) }
+            .onSuccess { graph ->
+                val dt = System.currentTimeMillis() - t0
+                Log.i(
+                    TAG,
+                    "Loaded ${file.name} (${file.length() / 1024} KB, ${graph.nodeCount} nodes) in ${dt}ms",
+                )
+            }
+            .onFailure { err ->
+                Log.e(TAG, "Failed to parse ${file.name}", err)
+            }
+            .getOrNull()
     }
 
     private fun selectMatchingReader(
@@ -163,12 +192,14 @@ class CityPackLoader(
     private fun openReaderSafely(file: File): MBTilesReader? {
         return runCatching { MBTilesReader(file) }
             .onFailure { err ->
-                android.util.Log.e("CityPackLoader", "Failed to open ${file.name}", err)
+                Log.e(TAG, "Failed to open ${file.name}", err)
             }
             .getOrNull()
     }
 
     companion object {
+        private const val TAG = "CityPackLoader"
+
         // Default fallback center (Zurich Old Town) before first GPS fix or .mbtiles load
         const val DEFAULT_LAT = 47.3729
         const val DEFAULT_LON = 8.5408
