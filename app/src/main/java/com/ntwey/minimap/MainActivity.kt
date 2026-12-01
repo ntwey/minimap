@@ -83,9 +83,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
+                val reader by viewModel.tileReader.collectAsStateWithLifecycle()
                 MinimapScreen(
                     state = state,
-                    tileReader = viewModel.tileReader,
+                    tileReader = reader,
                     isAmbient = isAmbient,
                     hasLocationPermission = hasLocationPermission,
                     onRequestPermission = ::requestRequiredPermissions,
@@ -129,6 +130,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         hasLocationPermission = checkFineLocationGranted()
+        viewModel.reloadCityPackIfChanged()
         if (!isAmbient) {
             compassManager.start()
         }

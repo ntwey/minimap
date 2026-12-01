@@ -179,8 +179,8 @@ fun MinimapCanvas(
                 // Step B: Fill revealed area with dark land base using SrcIn (preserves soft fog alpha)
                 drawRect(color = FallbackLand, blendMode = BlendMode.SrcIn)
 
-                // Step C: Composite offline .mbtiles (or blueprint fallback grid) inside the mask via SrcAtop
-                if (tileReader != null) {
+                // Step C: Composite offline .mbtiles (or blueprint fallback grid if missing/out of bounds)
+                val drawnTiles = if (tileReader != null) {
                     drawOfflineTiles(
                         reader = tileReader,
                         zoom = zoomD,
@@ -188,6 +188,9 @@ fun MinimapCanvas(
                         center = center,
                     )
                 } else {
+                    0
+                }
+                if (drawnTiles == 0) {
                     drawFallbackGrid(playerWorld = playerWorld, center = center)
                 }
             }
@@ -395,7 +398,7 @@ private fun DrawScope.drawOfflineTiles(
     zoom: Double,
     playerWorld: MercatorMath.WorldPixel,
     center: Offset,
-) {
+): Int {
     val tileZoom = floor(zoom).toInt().coerceIn(reader.metadata.minZoom, reader.metadata.maxZoom)
     val scaleFactor = 2.0.pow(zoom - tileZoom)
     val scaledTilePx = MercatorMath.TILE_SIZE * scaleFactor
@@ -408,20 +411,50 @@ private fun DrawScope.drawOfflineTiles(
     val maxTileY = ceil((playerWorld.y + halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
 
     val drawSize = ceil(scaledTilePx).toInt() + 1
+    var drawnCount = 0
+
     for (tx in minTileX..maxTileX) {
         for (ty in minTileY..maxTileY) {
-            val bitmap = reader.getTile(tileZoom, tx, ty) ?: continue
             val left = (center.x + tx * scaledTilePx - playerWorld.x).roundToInt()
             val top = (center.y + ty * scaledTilePx - playerWorld.y).roundToInt()
-            drawImage(
-                image = bitmap.asImageBitmap(),
-                dstOffset = IntOffset(left, top),
-                dstSize = IntSize(drawSize, drawSize),
-                blendMode = BlendMode.SrcAtop,
-                filterQuality = FilterQuality.Medium,
-            )
+
+            val bitmap = reader.getTile(tileZoom, tx, ty)
+            if (bitmap != null) {
+                drawImage(
+                    image = bitmap.asImageBitmap(),
+                    dstOffset = IntOffset(left, top),
+                    dstSize = IntSize(drawSize, drawSize),
+                    blendMode = BlendMode.SrcAtop,
+                    filterQuality = FilterQuality.Low,
+                )
+                drawnCount++
+                continue
+            }
+
+            // Fallback: crop the matching quadrant from a parent zoom tile if present
+            if (tileZoom > reader.metadata.minZoom) {
+                val parentZ = tileZoom - 1
+                val parentBitmap = reader.getTile(parentZ, tx shr 1, ty shr 1)
+                if (parentBitmap != null) {
+                    val halfW = parentBitmap.width / 2
+                    val halfH = parentBitmap.height / 2
+                    val srcX = (tx and 1) * halfW
+                    val srcY = (ty and 1) * halfH
+                    drawImage(
+                        image = parentBitmap.asImageBitmap(),
+                        srcOffset = IntOffset(srcX, srcY),
+                        srcSize = IntSize(halfW, halfH),
+                        dstOffset = IntOffset(left, top),
+                        dstSize = IntSize(drawSize, drawSize),
+                        blendMode = BlendMode.SrcAtop,
+                        filterQuality = FilterQuality.Low,
+                    )
+                    drawnCount++
+                }
+            }
         }
     }
+    return drawnCount
 }
 
 private fun DrawScope.drawFallbackGrid(

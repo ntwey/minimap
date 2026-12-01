@@ -78,13 +78,13 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     private val _uiState = MutableStateFlow(MinimapUiState())
     val uiState: StateFlow<MinimapUiState> = _uiState.asStateFlow()
 
-    @Volatile
-    var tileReader: MBTilesReader? = null
-        private set
+    private val _tileReader = MutableStateFlow<MBTilesReader?>(null)
+    val tileReader: StateFlow<MBTilesReader?> = _tileReader.asStateFlow()
 
     @Volatile
     private var walkGraph: WalkGraph? = null
 
+    private var lastPackSignature: String? = null
     private var simWalkJob: Job? = null
     private var routeJob: Job? = null
     private var bannerDismissJob: Job? = null
@@ -94,11 +94,31 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         observeDatabaseAndTracking()
     }
 
+    /**
+     * Reloads `.mbtiles`, `pois.json`, and `walk_graph.json` automatically if files in
+     * `files/maps/` changed since last load (e.g. after `adb push`).
+     */
+    fun reloadCityPackIfChanged() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val sig = computePackSignature()
+            if (sig != lastPackSignature) {
+                loadCityPack()
+            }
+        }
+    }
+
+    private fun computePackSignature(): String {
+        val files = cityPackLoader.mapsDirectory().listFiles()?.sortedBy { it.name }.orEmpty()
+        return files.joinToString("|") { "${it.name}:${it.length()}:${it.lastModified()}" }
+    }
+
     private fun loadCityPack() {
         viewModelScope.launch {
+            lastPackSignature = computePackSignature()
             val pack = cityPackLoader.loadCityPack()
-            tileReader?.close()
-            tileReader = pack.reader
+            val previousReader = _tileReader.value
+            _tileReader.value = pack.reader
+            previousReader?.close()
             walkGraph = pack.walkGraph
 
             val readerMin = (pack.reader?.metadata?.minZoom ?: 13).toFloat()
@@ -354,8 +374,8 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         simWalkJob?.cancel()
         routeJob?.cancel()
         bannerDismissJob?.cancel()
-        tileReader?.close()
-        tileReader = null
+        _tileReader.value?.close()
+        _tileReader.value = null
         super.onCleared()
     }
 }
