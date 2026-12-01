@@ -39,6 +39,7 @@ data class MinimapUiState(
     val minZoom: Float = 12.5f,
     val maxZoom: Float = 19.5f,
     val azimuthDegrees: Float = 0f,
+    val compassNeedsCalibration: Boolean = false,
     val headingUp: Boolean = false,
     val hasGpsFix: Boolean = false,
     val trackingMode: TrackingMode = TrackingMode.OFF,
@@ -100,6 +101,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
 
     private var packInitialLat: Double = CityPackLoader.DEFAULT_LAT
     private var packInitialLon: Double = CityPackLoader.DEFAULT_LON
+    private var hasLoadedInitialPack: Boolean = false
 
     private var lastPackSignature: String? = null
     private var simWalkJob: Job? = null
@@ -155,13 +157,19 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             val readerMax = (pack.reader?.metadata?.maxZoom ?: 17).toFloat()
             val minZ = minOf(readerMin, 12.5f)
             val maxZ = maxOf(readerMax + 2.5f, 19.5f)
-            val startZoom = MinimapUiState.DEFAULT_WALKING_ZOOM.coerceIn(minZ, maxZ)
+            val isFirstLoad = !hasLoadedInitialPack
+            hasLoadedInitialPack = true
 
             _uiState.update { state ->
+                val targetZoom = if (isFirstLoad) {
+                    MinimapUiState.DEFAULT_WALKING_ZOOM.coerceIn(minZ, maxZ)
+                } else {
+                    state.zoom.coerceIn(minZ, maxZ)
+                }
                 state.copy(
                     lat = if (state.hasGpsFix || state.isSimWalking) state.lat else pack.initialLat,
                     lon = if (state.hasGpsFix || state.isSimWalking) state.lon else pack.initialLon,
-                    zoom = startZoom,
+                    zoom = targetZoom,
                     minZoom = minZ,
                     maxZoom = maxZ,
                     hasOfflineTiles = pack.reader != null,
@@ -320,6 +328,10 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateAzimuth(degrees: Float) {
         _uiState.update { it.copy(azimuthDegrees = degrees) }
+    }
+
+    fun updateCompassCalibration(needsCalibration: Boolean) {
+        _uiState.update { it.copy(compassNeedsCalibration = needsCalibration) }
     }
 
     fun adjustZoom(delta: Float) {

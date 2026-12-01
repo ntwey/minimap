@@ -1,6 +1,7 @@
 package com.ntwey.minimap.location
 
 import android.content.Context
+import android.hardware.GeomagneticField
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -11,11 +12,14 @@ import android.view.Surface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlin.math.abs
 
 /**
  * Low-power watch compass using [Sensor.TYPE_ROTATION_VECTOR] at [SensorManager.SENSOR_DELAY_UI].
- * Applies display orientation (e.g. crown left vs. right) plus the Pixel Watch 3's -90°
- * wrist-facing alignment so 0° always points straight up (12 o'clock) when facing North.
+ * - Applies display orientation (crown left vs. right), Pixel Watch 3's -90° wrist-facing
+ *   alignment, and True North magnetic declination via [GeomagneticField].
+ * - Remaps the rotation matrix when the watch is tilted steeply (>60° pitch) to avoid gimbal lock.
+ * - Reports low sensor accuracy via [needsCalibration] so the UI can show a figure-8 hint.
  */
 class CompassManager(
     context: Context,
@@ -27,12 +31,19 @@ class CompassManager(
     private val rotationSensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
     private val rotationMatrix = FloatArray(9)
+    private val remappedMatrix = FloatArray(9)
     private val orientationAngles = FloatArray(3)
     private var smoothedAzimuth: Float? = null
     private var lastEmittedAzimuth: Float? = null
 
+    @Volatile
+    private var declinationDeg: Float = 0f
+
     private val _azimuthDegrees = MutableStateFlow(0f)
     val azimuthDegrees: StateFlow<Float> = _azimuthDegrees.asStateFlow()
+
+    private val _needsCalibration = MutableStateFlow(false)
+    val needsCalibration: StateFlow<Boolean> = _needsCalibration.asStateFlow()
 
     private var registered = false
 
@@ -48,12 +59,40 @@ class CompassManager(
         registered = false
     }
 
+    /**
+     * Update magnetic declination so reported headings align with True North rather than
+     * Magnetic North (~2–3° East in Central Europe).
+     */
+    fun updateLocation(lat: Double, lon: Double, altitudeMeters: Float = 0f) {
+        val field = GeomagneticField(
+            lat.toFloat(),
+            lon.toFloat(),
+            altitudeMeters,
+            System.currentTimeMillis(),
+        )
+        declinationDeg = field.declination
+    }
+
     override fun onSensorChanged(event: SensorEvent) {
         if (event.sensor.type != Sensor.TYPE_ROTATION_VECTOR) return
         SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
         SensorManager.getOrientation(rotationMatrix, orientationAngles)
 
-        val rawDeg = Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
+        // When the wrist is held nearly vertical (>60° pitch), remap axes to avoid gimbal-lock flips
+        val pitchDeg = abs(Math.toDegrees(orientationAngles[1].toDouble()))
+        val rawDeg = if (pitchDeg > STEEP_PITCH_THRESHOLD_DEG) {
+            SensorManager.remapCoordinateSystem(
+                rotationMatrix,
+                SensorManager.AXIS_X,
+                SensorManager.AXIS_Z,
+                remappedMatrix,
+            )
+            SensorManager.getOrientation(remappedMatrix, orientationAngles)
+            Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
+        } else {
+            Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
+        }
+
         val displayRotation = displayManager
             ?.getDisplay(Display.DEFAULT_DISPLAY)
             ?.rotation ?: Surface.ROTATION_0
@@ -62,6 +101,7 @@ class CompassManager(
             rawAzimuthDeg = rawDeg,
             displayRotation = displayRotation,
             calibrationOffsetDeg = calibrationOffsetDeg,
+            declinationDeg = declinationDeg,
         )
 
         val prev = smoothedAzimuth
@@ -81,15 +121,20 @@ class CompassManager(
         }
     }
 
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+        if (sensor?.type == Sensor.TYPE_ROTATION_VECTOR) {
+            _needsCalibration.value = accuracy <= SensorManager.SENSOR_STATUS_ACCURACY_LOW
+        }
+    }
 
     companion object {
         private const val SMOOTHING_ALPHA = 0.22f
         private const val EMIT_DEADBAND_DEG = 1.0f
+        private const val STEEP_PITCH_THRESHOLD_DEG = 60.0
 
         internal fun angularDeltaDegrees(a: Float, b: Float): Float {
             val diff = ((b - a + 540f) % 360f) - 180f
-            return kotlin.math.abs(diff)
+            return abs(diff)
         }
 
         /**
@@ -102,6 +147,7 @@ class CompassManager(
             rawAzimuthDeg: Float,
             displayRotation: Int = Surface.ROTATION_0,
             calibrationOffsetDeg: Float = DEFAULT_CALIBRATION_OFFSET_DEG,
+            declinationDeg: Float = 0f,
         ): Float {
             val displayDeg = when (displayRotation) {
                 Surface.ROTATION_90 -> 90f
@@ -109,7 +155,7 @@ class CompassManager(
                 Surface.ROTATION_270 -> 270f
                 else -> 0f
             }
-            return ((rawAzimuthDeg + displayDeg + calibrationOffsetDeg) % 360f + 360f) % 360f
+            return ((rawAzimuthDeg + displayDeg + calibrationOffsetDeg + declinationDeg) % 360f + 360f) % 360f
         }
     }
 }
