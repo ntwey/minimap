@@ -22,12 +22,35 @@ Explore any city on foot with an offline street map hidden behind a persistent *
 
 ---
 
+## Quick Start
+
+1. **Generate a city pack on your PC:**
+   ```bash
+   python3 tools/fetch_pois.py --city "Zurich" -o city_packs/zurich_pois.json
+   python3 tools/build_mbtiles.py render --center 47.3769,8.5417 --radius-km 2.5 --format webp -o city_packs/zurich.mbtiles
+   ```
+2. **Build & install the Wear OS app on your Pixel Watch 3** (open the repo root in Android Studio, or via Wireless ADB):
+   ```bash
+   ./gradlew assembleDebug
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   ```
+3. **Push your offline city pack to the watch:**
+   ```bash
+   adb shell mkdir -p /sdcard/Android/data/com.ntwey.minimap/files/maps
+   adb push city_packs/zurich.mbtiles /sdcard/Android/data/com.ntwey.minimap/files/maps/
+   adb push city_packs/zurich_pois.json /sdcard/Android/data/com.ntwey.minimap/files/maps/
+   ```
+   *(Tip: Tap **SIM** at the bottom of the watch screen to test fog-of-war clearing and `?` discovery indoors!)*
+
+---
+
 ## Build Roadmap
 
-- [ ] **Milestone 1 — Offline Tile Viewer + Crown Zoom:** Read local `city.mbtiles`, render tiles centered on a test coordinate, and wire up Pixel Watch 3 rotating crown zoom.
-- [ ] **Milestone 2 — Live GPS + Fog of War:** Add foreground `LocationTrackingService`, Room `VisitedCellEntity` persistence, and Compose `BlendMode.DstIn` circular fog reveal.
-- [ ] **Milestone 3 — `?` Sightseeing Discovery & Haptics:** Load `pois.json`, render `?` markers + rim chevrons through the fog, detect ~35 m proximity, show discovery banner, and trigger haptic feedback.
-- [ ] **Milestone 4 — Polish & Power Optimization:** Add compass heading arrow, `AmbientLifecycleObserver` always-on screen, `OngoingActivity` chip, and city exploration stats (`% explored`, `X / Y discovered`).
+- [x] **Milestone 1 — Offline Tile Viewer + Crown Zoom:** Read local `city.mbtiles`, render tiles centered on position, and wire up Pixel Watch 3 rotating crown zoom.
+- [x] **Milestone 2 — Live GPS + Fog of War:** Foreground `LocationTrackingService`, Room `VisitedCellEntity` persistence, and Compose `SrcIn`/`SrcAtop` circular fog reveal.
+- [x] **Milestone 3 — `?` Sightseeing Discovery & Haptics:** Load `pois.json`, render `?` markers + rim chevrons through the fog, detect ~35 m proximity, show discovery banner, and trigger haptic feedback.
+- [x] **Milestone 4 — Polish & Power Optimization:** Compass heading arrow + `N-UP`/`HDG` toggle, `AmbientLifecycleObserver` 1 Hz LTPO always-on view, and Wear OS `OngoingActivity` watch-face chip.
+- [ ] **Next — Multi-City Switcher & Stats Screen:** In-app city selector, discovered landmark log, and `% explored` city progress summary.
 
 ---
 
