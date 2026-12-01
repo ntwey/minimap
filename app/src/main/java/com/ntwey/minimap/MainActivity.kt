@@ -23,6 +23,7 @@ import androidx.wear.ambient.AmbientLifecycleObserver
 import androidx.wear.compose.material.MaterialTheme
 import com.ntwey.minimap.location.CompassManager
 import com.ntwey.minimap.location.LocationTrackingService
+import com.ntwey.minimap.location.TrackingStateBus
 import com.ntwey.minimap.ui.MinimapScreen
 import com.ntwey.minimap.ui.MinimapViewModel
 import kotlinx.coroutines.launch
@@ -35,17 +36,23 @@ class MainActivity : ComponentActivity() {
 
     private var isAmbient by mutableStateOf(false)
     private var hasLocationPermission by mutableStateOf(false)
+    private var isActivityResumed = false
+    private var userPausedTracking = false
     private var lastHapticZoomBucket: Int = -1
 
     private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
         override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
             isAmbient = true
             compassManager.stop()
+            syncUiVisibility()
         }
 
         override fun onExitAmbient() {
             isAmbient = false
-            compassManager.start()
+            if (isActivityResumed) {
+                compassManager.start()
+            }
+            syncUiVisibility()
         }
 
         override fun onUpdateAmbient() = Unit
@@ -57,6 +64,7 @@ class MainActivity : ComponentActivity() {
         val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true
         hasLocationPermission = granted
         if (granted) {
+            userPausedTracking = false
             LocationTrackingService.start(this)
         }
     }
@@ -90,6 +98,7 @@ class MainActivity : ComponentActivity() {
                     isAmbient = isAmbient,
                     hasLocationPermission = hasLocationPermission,
                     onRequestPermission = ::requestRequiredPermissions,
+                    onToggleTracking = ::toggleTracking,
                     onPoiTap = viewModel::toggleInterestedPoi,
                     onTogglePinNearest = viewModel::togglePinNearestPoi,
                     onToggleHeadingUp = viewModel::toggleHeadingUp,
@@ -129,16 +138,41 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityResumed = true
         hasLocationPermission = checkFineLocationGranted()
+        syncUiVisibility()
         viewModel.reloadCityPackIfChanged()
+        if (hasLocationPermission && !userPausedTracking && !TrackingStateBus.isTracking.value) {
+            LocationTrackingService.start(this)
+        }
         if (!isAmbient) {
             compassManager.start()
         }
     }
 
     override fun onPause() {
+        isActivityResumed = false
+        syncUiVisibility()
         compassManager.stop()
         super.onPause()
+    }
+
+    private fun syncUiVisibility() {
+        TrackingStateBus.setUiVisible(isActivityResumed && !isAmbient)
+    }
+
+    private fun toggleTracking() {
+        if (!hasLocationPermission) {
+            requestRequiredPermissions()
+            return
+        }
+        if (TrackingStateBus.isTracking.value) {
+            userPausedTracking = true
+            LocationTrackingService.stop(this)
+        } else {
+            userPausedTracking = false
+            LocationTrackingService.start(this)
+        }
     }
 
     private fun checkFineLocationGranted(): Boolean {

@@ -15,8 +15,10 @@ import com.ntwey.minimap.data.routing.WalkRoute
 import com.ntwey.minimap.data.routing.WalkRouter
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.data.tiles.MercatorMath
+import com.ntwey.minimap.location.FogConfig
 import com.ntwey.minimap.location.FogDiscoveryEngine
-import com.ntwey.minimap.location.RoomFogStore
+import com.ntwey.minimap.location.SimFogStore
+import com.ntwey.minimap.location.TrackingMode
 import com.ntwey.minimap.location.TrackingStateBus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,6 +41,7 @@ data class MinimapUiState(
     val azimuthDegrees: Float = 0f,
     val headingUp: Boolean = false,
     val hasGpsFix: Boolean = false,
+    val trackingMode: TrackingMode = TrackingMode.OFF,
     val hasOfflineTiles: Boolean = false,
     val hasWalkGraph: Boolean = false,
     val cityName: String = "Demo Area",
@@ -73,7 +76,6 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     private val db = AppDatabase.getInstance(application)
     private val dao = db.minimapDao()
     private val cityPackLoader = CityPackLoader(application, dao)
-    private val simFogEngine = FogDiscoveryEngine(RoomFogStore(dao))
 
     private val _uiState = MutableStateFlow(MinimapUiState())
     val uiState: StateFlow<MinimapUiState> = _uiState.asStateFlow()
@@ -84,9 +86,19 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var walkGraph: WalkGraph? = null
 
+    @Volatile
+    private var simFogStore: SimFogStore? = null
+
+    @Volatile
+    private var dbPois: List<PoiEntity> = emptyList()
+
+    private var packInitialLat: Double = CityPackLoader.DEFAULT_LAT
+    private var packInitialLon: Double = CityPackLoader.DEFAULT_LON
+
     private var lastPackSignature: String? = null
     private var simWalkJob: Job? = null
     private var routeJob: Job? = null
+    private var fogQueryJob: Job? = null
     private var bannerDismissJob: Job? = null
 
     init {
@@ -120,6 +132,8 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             _tileReader.value = pack.reader
             previousReader?.close()
             walkGraph = pack.walkGraph
+            packInitialLat = pack.initialLat
+            packInitialLon = pack.initialLon
 
             val readerMin = (pack.reader?.metadata?.minZoom ?: 13).toFloat()
             val readerMax = (pack.reader?.metadata?.maxZoom ?: 17).toFloat()
@@ -129,8 +143,8 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
 
             _uiState.update { state ->
                 state.copy(
-                    lat = if (state.hasGpsFix) state.lat else pack.initialLat,
-                    lon = if (state.hasGpsFix) state.lon else pack.initialLon,
+                    lat = if (state.hasGpsFix || state.isSimWalking) state.lat else pack.initialLat,
+                    lon = if (state.hasGpsFix || state.isSimWalking) state.lon else pack.initialLon,
                     zoom = startZoom,
                     minZoom = minZ,
                     maxZoom = maxZ,
@@ -147,23 +161,20 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     private fun observeDatabaseAndTracking() {
         viewModelScope.launch {
             dao.observeAllPois().collect { pois ->
-                _uiState.update { state ->
-                    val stillUndiscovered = state.interestedPoiId?.let { id ->
-                        pois.any { it.id == id && !it.discovered }
-                    } ?: false
-                    state.copy(
-                        pois = pois,
-                        interestedPoiId = if (stillUndiscovered) state.interestedPoiId else null,
-                        activeRoute = if (stillUndiscovered) state.activeRoute else null,
-                        nextStepBearingDegrees = if (stillUndiscovered) state.nextStepBearingDegrees else null,
-                    )
-                }
+                dbPois = pois
+                publishPoisWithSimOverlay(pois)
             }
         }
 
         viewModelScope.launch {
             dao.observeVisitedCellCount().collect {
                 refreshVisibleFogCells()
+            }
+        }
+
+        viewModelScope.launch {
+            TrackingStateBus.mode.collect { mode ->
+                _uiState.update { it.copy(trackingMode = mode) }
             }
         }
 
@@ -187,6 +198,34 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             TrackingStateBus.discoveries.collect { poi ->
                 showDiscoveryBanner(poi)
             }
+        }
+    }
+
+    private fun publishPoisWithSimOverlay(basePois: List<PoiEntity>) {
+        val simDiscovered = simFogStore?.discoveredPoiIds
+        val effectivePois = if (simDiscovered.isNullOrEmpty()) {
+            basePois
+        } else {
+            basePois.map { poi ->
+                val simTs = simDiscovered[poi.id]
+                if (simTs != null && !poi.discovered) {
+                    poi.copy(discovered = true, discoveredAt = simTs)
+                } else {
+                    poi
+                }
+            }
+        }
+
+        _uiState.update { state ->
+            val stillUndiscovered = state.interestedPoiId?.let { id ->
+                effectivePois.any { it.id == id && !it.discovered }
+            } ?: false
+            state.copy(
+                pois = effectivePois,
+                interestedPoiId = if (stillUndiscovered) state.interestedPoiId else null,
+                activeRoute = if (stillUndiscovered) state.activeRoute else null,
+                nextStepBearingDegrees = if (stillUndiscovered) state.nextStepBearingDegrees else null,
+            )
         }
     }
 
@@ -276,18 +315,39 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     /**
      * Indoor demo walk: follows the active street walking route (if a '?' is marked Interested)
      * or walks toward the nearest undiscovered '?' so you can test navigation & discovery indoors.
+     *
+     * Runs strictly in memory via [SimFogStore] so indoor testing never alters saved Room fog
+     * or permanently marks real landmarks as discovered.
      */
     fun toggleSimWalk() {
         if (simWalkJob?.isActive == true) {
             simWalkJob?.cancel()
             simWalkJob = null
-            _uiState.update { it.copy(isSimWalking = false) }
+            simFogStore = null
+
+            val realFix = TrackingStateBus.latestFix.value
+            _uiState.update { state ->
+                state.copy(
+                    isSimWalking = false,
+                    lat = realFix?.lat ?: packInitialLat,
+                    lon = realFix?.lon ?: packInitialLon,
+                    hasGpsFix = realFix != null,
+                )
+            }
+            publishPoisWithSimOverlay(dbPois)
+            refreshVisibleFogCells()
+            recomputeActiveRoute()
             return
         }
+
+        val ephemeralStore = SimFogStore(dao)
+        val ephemeralEngine = FogDiscoveryEngine(ephemeralStore)
+        simFogStore = ephemeralStore
 
         _uiState.update { it.copy(isSimWalking = true) }
         simWalkJob = viewModelScope.launch(Dispatchers.Default) {
             var angleRad = 0.0
+            var simClockMs = System.currentTimeMillis()
             while (isActive) {
                 val state = _uiState.value
                 val routeBearing = state.nextStepBearingDegrees
@@ -300,7 +360,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                         state.lat, state.lon, target!!.lat, target.lon
                     )
                     val bearingRad = Math.toRadians(deg.toDouble())
-                    // ~14 m per step (~2x walking speed for snappy indoor testing)
+                    // ~14 m per step (~2x walking speed visually, 10 s synthetic walk time -> 1.4 m/s)
                     val stepDegLat = 14.0 / 111_320.0
                     val cosLat = cos(Math.toRadians(state.lat)).coerceAtLeast(0.1)
                     stepLat = state.lat + cos(bearingRad) * stepDegLat
@@ -312,9 +372,11 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                     stepLon = state.lon + sin(angleRad) * 0.00014
                 }
 
+                simClockMs += 10_000L
                 _uiState.update { it.copy(lat = stepLat, lon = stepLon) }
-                val step = simFogEngine.onPositionUpdate(stepLat, stepLon)
+                val step = ephemeralEngine.onPositionUpdate(stepLat, stepLon, simClockMs)
                 if (step.newlyDiscoveredPois.isNotEmpty()) {
+                    publishPoisWithSimOverlay(dbPois)
                     triggerDiscoveryHaptic()
                     step.newlyDiscoveredPois.forEach { showDiscoveryBanner(it) }
                 }
@@ -327,22 +389,43 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
 
     private fun refreshVisibleFogCells() {
         val state = _uiState.value
-        viewModelScope.launch(Dispatchers.IO) {
-            val halfSpanMeters = MercatorMath.metersPerPixel(state.lat, state.zoom.toDouble()) * 360.0
+        val activeSimStore = simFogStore
+        fogQueryJob?.cancel()
+        fogQueryJob = viewModelScope.launch(Dispatchers.IO) {
+            val halfSpanMeters =
+                MercatorMath.metersPerPixel(state.lat, state.zoom.toDouble()) * 360.0 +
+                    FogConfig.REVEAL_RADIUS_METERS
             val dLat = halfSpanMeters / 111_320.0
             val cosLat = cos(Math.toRadians(state.lat)).coerceAtLeast(0.1)
             val dLon = dLat / cosLat
 
             val nw = MercatorMath.latLonToFogCell(state.lat + dLat, state.lon - dLon)
             val se = MercatorMath.latLonToFogCell(state.lat - dLat, state.lon + dLon)
+            val minGx = minOf(nw.gx, se.gx)
+            val maxGx = maxOf(nw.gx, se.gx)
+            val minGy = minOf(nw.gy, se.gy)
+            val maxGy = maxOf(nw.gy, se.gy)
 
-            val cells = dao.getVisitedCellsInBox(
-                minGx = minOf(nw.gx, se.gx),
-                maxGx = maxOf(nw.gx, se.gx),
-                minGy = minOf(nw.gy, se.gy),
-                maxGy = maxOf(nw.gy, se.gy),
+            val dbCells = dao.getVisitedCellsInBox(
+                minGx = minGx,
+                maxGx = maxGx,
+                minGy = minGy,
+                maxGy = maxGy,
             )
-            _uiState.update { it.copy(visibleFogCells = cells) }
+
+            val combined = if (activeSimStore == null) {
+                dbCells
+            } else {
+                val merged = LinkedHashSet<VisitedCellEntity>(dbCells.size + activeSimStore.cells.size)
+                merged.addAll(dbCells)
+                for (cell in activeSimStore.cells) {
+                    if (cell.gx in minGx..maxGx && cell.gy in minGy..maxGy) {
+                        merged.add(cell)
+                    }
+                }
+                merged.toList()
+            }
+            _uiState.update { it.copy(visibleFogCells = combined) }
         }
     }
 
@@ -373,6 +456,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     override fun onCleared() {
         simWalkJob?.cancel()
         routeJob?.cancel()
+        fogQueryJob?.cancel()
         bannerDismissJob?.cancel()
         _tileReader.value?.close()
         _tileReader.value = null

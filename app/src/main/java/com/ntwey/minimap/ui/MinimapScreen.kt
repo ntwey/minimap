@@ -26,11 +26,14 @@ import androidx.wear.compose.material.Button
 import androidx.wear.compose.material.ButtonDefaults
 import androidx.wear.compose.material.Text
 import com.ntwey.minimap.data.tiles.MBTilesReader
+import com.ntwey.minimap.location.TrackingMode
 import kotlin.math.roundToInt
 
 private val PillBg = Color(0xB80A0D10)
 private val GoldAccent = Color(0xFFE8B949)
 private val CyanAccent = Color(0xFF38BDF8)
+private val LiveGreen = Color(0xFF4ADE80)
+private val MutedSlate = Color(0xFF94A3B8)
 
 @Composable
 fun MinimapScreen(
@@ -39,6 +42,7 @@ fun MinimapScreen(
     isAmbient: Boolean,
     hasLocationPermission: Boolean,
     onRequestPermission: () -> Unit,
+    onToggleTracking: () -> Unit,
     onPoiTap: (String) -> Unit,
     onTogglePinNearest: () -> Unit,
     onToggleHeadingUp: () -> Unit,
@@ -60,7 +64,7 @@ fun MinimapScreen(
             onPoiTap = onPoiTap,
         )
 
-        // Top discovery progress & live zoom pill (+ active walking target readout)
+        // Top discovery progress & live zoom pill (+ GPS mode toggle & active walking target readout)
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -82,23 +86,51 @@ fun MinimapScreen(
                 )
             }
 
-            state.activeRoute?.let { route ->
-                val meters = route.totalDistanceMeters.roundToInt()
-                val distText = if (meters >= 1000) "%.1f km".format(meters / 1000.0) else "$meters m"
-                val prefix = if (route.isStreetRouted) "→" else "~"
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xD90A0D10))
-                        .clickable(onClick = onTogglePinNearest)
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = "$prefix $distText",
-                        color = CyanAccent,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                    )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (hasLocationPermission && !state.isSimWalking) {
+                    val (gpsLabel, gpsColor) = when (state.trackingMode) {
+                        TrackingMode.LIVE -> "● GPS" to LiveGreen
+                        TrackingMode.BACKGROUND -> "● ECO" to CyanAccent
+                        TrackingMode.PAUSED_STILL -> "● IDLE" to GoldAccent
+                        TrackingMode.OFF -> "GPS OFF" to MutedSlate
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xD90A0D10))
+                            .clickable(onClick = onToggleTracking)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = gpsLabel,
+                            color = gpsColor,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                }
+
+                state.activeRoute?.let { route ->
+                    val meters = route.totalDistanceMeters.roundToInt()
+                    val distText = if (meters >= 1000) "%.1f km".format(meters / 1000.0) else "$meters m"
+                    val prefix = if (route.isStreetRouted) "→" else "~"
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xD90A0D10))
+                            .clickable(onClick = onTogglePinNearest)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Text(
+                            text = "$prefix $distText",
+                            color = CyanAccent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
                 }
             }
         }
@@ -137,7 +169,7 @@ fun MinimapScreen(
                     )
                     Text(
                         text = poi.hint,
-                        color = Color(0xFF94A3B8),
+                        color = MutedSlate,
                         fontSize = 10.sp,
                         textAlign = TextAlign.Center,
                         maxLines = 2,
@@ -209,7 +241,7 @@ fun MinimapScreen(
                     }
                     Text(
                         text = "Or try Sim Walk",
-                        color = Color(0xFF94A3B8),
+                        color = MutedSlate,
                         fontSize = 11.sp,
                         modifier = Modifier.clickable(onClick = onToggleSimWalk),
                     )

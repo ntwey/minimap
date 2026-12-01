@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.IntSize
 import com.ntwey.minimap.data.routing.WalkRoute
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.data.tiles.MercatorMath
+import com.ntwey.minimap.location.FogConfig
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -55,7 +56,6 @@ private val FallbackLand = Color(0xFF0E141B)
 private val FallbackGrid = Color(0xFF223040)
 private val PlayerCone = Color(0x33E8B949)
 
-private const val FOG_REVEAL_RADIUS_METERS = 50.0
 private const val POI_TAP_RADIUS_PX = 44f
 
 /**
@@ -158,9 +158,9 @@ fun MinimapCanvas(
             val zoomD = state.zoom.toDouble()
             val playerWorld = MercatorMath.latLonToWorldPixel(state.lat, state.lon, zoomD)
             val mpp = MercatorMath.metersPerPixel(state.lat, zoomD)
-            val revealRadiusPx = (FOG_REVEAL_RADIUS_METERS / mpp)
+            val revealRadiusPx = (FogConfig.REVEAL_RADIUS_METERS / mpp)
                 .toFloat()
-                .coerceIn(2f, size.minDimension * 0.62f)
+                .coerceIn(2f, size.minDimension * 1.5f)
 
             rotate(degrees = mapRotationDeg, pivot = center) {
                 // Step A: Build feathered fog-clearing alpha mask (current position + all visited cells)

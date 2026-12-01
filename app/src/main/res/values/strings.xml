@@ -3,6 +3,10 @@
     <string name="app_name">Minimap</string>
     <string name="tracking_channel_name">Minimap Exploration</string>
     <string name="tracking_notification_title">Exploring city</string>
-    <string name="tracking_notification_text">Clearing fog of war &amp; watching for landmarks</string>
+    <string name="tracking_notification_text">Live GPS · clearing fog &amp; watching for landmarks</string>
+    <string name="tracking_notification_text_background">Low-power GPS (45–60s) · clearing fog while walking</string>
+    <string name="tracking_notification_text_paused">GPS paused while still · resumes when you walk</string>
+    <string name="tracking_action_stop">Stop</string>
     <string name="ongoing_status_template">Exploring</string>
+    <string name="ongoing_status_paused">Paused</string>
 </resources>
