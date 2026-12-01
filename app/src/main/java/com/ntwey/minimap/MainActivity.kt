@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
                     hasLocationPermission = hasLocationPermission,
                     onRequestPermission = ::requestRequiredPermissions,
                     onToggleTracking = ::toggleTracking,
+                    onResetProgress = viewModel::resetProgress,
                     onPoiTap = viewModel::toggleInterestedPoi,
                     onTogglePinNearest = viewModel::togglePinNearestPoi,
                     onToggleHeadingUp = viewModel::toggleHeadingUp,

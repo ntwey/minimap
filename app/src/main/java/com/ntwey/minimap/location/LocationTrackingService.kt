@@ -94,6 +94,9 @@ object TrackingStateBus {
     private val _discoveries = MutableSharedFlow<PoiEntity>(extraBufferCapacity = 8)
     val discoveries: SharedFlow<PoiEntity> = _discoveries.asSharedFlow()
 
+    private val _progressReset = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+    val progressReset: SharedFlow<Unit> = _progressReset.asSharedFlow()
+
     internal fun emitFix(fix: GeoFix) {
         _latestFix.value = fix
     }
@@ -110,6 +113,10 @@ object TrackingStateBus {
 
     internal fun emitDiscovery(poi: PoiEntity) {
         _discoveries.tryEmit(poi)
+    }
+
+    fun emitProgressReset() {
+        _progressReset.tryEmit(Unit)
     }
 }
 
@@ -196,6 +203,11 @@ class LocationTrackingService : Service() {
         fogEngine = FogDiscoveryEngine(RoomFogStore(dao))
         sensorManager = getSystemService(SensorManager::class.java)
         significantMotionSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
+        serviceScope.launch {
+            TrackingStateBus.progressReset.collect {
+                fogEngine.clearCache()
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

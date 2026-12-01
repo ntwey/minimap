@@ -78,6 +78,15 @@ class FogDiscoveryEngine(
         mutex.withLock { lastPoint = null }
     }
 
+    /** Clear all cached visited cells and track state after the user resets exploration progress. */
+    suspend fun clearCache() {
+        mutex.withLock {
+            visitedPacked.clear()
+            lastPoint = null
+            hydrated = false
+        }
+    }
+
     suspend fun onPositionUpdate(
         lat: Double,
         lon: Double,
