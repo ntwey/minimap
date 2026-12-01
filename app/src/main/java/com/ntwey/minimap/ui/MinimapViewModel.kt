@@ -441,6 +441,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     companion object {
         private const val OFF_ROUTE_REROUTE_M = 25.0
         private const val PERIODIC_REROUTE_M = 50.0
+        private const val MAX_RENDERED_FOG_CELLS = 1500
     }
 
     /**
@@ -556,8 +557,42 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                 }
                 merged.toList()
             }
-            _uiState.update { it.copy(visibleFogCells = combined) }
+            val displayCells = coarsenFogCells(combined, state.zoom)
+            _uiState.update { it.copy(visibleFogCells = displayCells) }
         }
+    }
+
+    /**
+     * At wide zoom levels (below Z15.5), adjacent 6.5 m fog cells overlap into the exact same
+     * pixels. Bucketing them into 2x2 or 4x4 clusters keeps Canvas drawing fast and bounded.
+     */
+    private fun coarsenFogCells(
+        cells: List<VisitedCellEntity>,
+        zoom: Float,
+    ): List<VisitedCellEntity> {
+        val shift = when {
+            zoom < 14.0f -> 2 // 4x4 cell clusters (~26 m)
+            zoom < 15.5f -> 1 // 2x2 cell clusters (~13 m)
+            else -> 0
+        }
+        if (shift == 0 && cells.size <= MAX_RENDERED_FOG_CELLS) return cells
+
+        val halfBucket = if (shift > 0) 1 shl (shift - 1) else 0
+        val seen = HashSet<Long>(minOf(cells.size, MAX_RENDERED_FOG_CELLS))
+        val out = ArrayList<VisitedCellEntity>(minOf(cells.size, MAX_RENDERED_FOG_CELLS))
+        for (cell in cells) {
+            val bx = cell.gx shr shift
+            val by = cell.gy shr shift
+            val key = (bx.toLong() shl 32) or (by.toLong() and 0xFFFF_FFFFL)
+            if (seen.add(key)) {
+                out.add(
+                    if (shift == 0) cell
+                    else VisitedCellEntity((bx shl shift) + halfBucket, (by shl shift) + halfBucket)
+                )
+                if (out.size >= MAX_RENDERED_FOG_CELLS) break
+            }
+        }
+        return out
     }
 
     private fun showDiscoveryBanner(poi: PoiEntity) {
