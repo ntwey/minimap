@@ -11,6 +11,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
@@ -35,6 +36,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var compassManager: CompassManager
 
     private var isAmbient by mutableStateOf(false)
+    private var burnInProtectionRequired by mutableStateOf(false)
+    private var ambientTick by mutableIntStateOf(0)
     private var hasLocationPermission by mutableStateOf(false)
     private var isActivityResumed = false
     private var userPausedTracking = false
@@ -43,19 +46,24 @@ class MainActivity : ComponentActivity() {
     private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
         override fun onEnterAmbient(ambientDetails: AmbientLifecycleObserver.AmbientDetails) {
             isAmbient = true
+            burnInProtectionRequired = ambientDetails.burnInProtectionRequired
+            ambientTick = 0
             compassManager.stop()
             syncUiVisibility()
         }
 
         override fun onExitAmbient() {
             isAmbient = false
+            burnInProtectionRequired = false
             if (isActivityResumed) {
                 compassManager.start()
             }
             syncUiVisibility()
         }
 
-        override fun onUpdateAmbient() = Unit
+        override fun onUpdateAmbient() {
+            ambientTick += 1
+        }
     }
 
     private val permissionLauncher = registerForActivityResult(
@@ -96,6 +104,8 @@ class MainActivity : ComponentActivity() {
                     state = state,
                     tileReader = reader,
                     isAmbient = isAmbient,
+                    burnInProtectionRequired = burnInProtectionRequired,
+                    ambientTick = ambientTick,
                     hasLocationPermission = hasLocationPermission,
                     onRequestPermission = ::requestRequiredPermissions,
                     onToggleTracking = ::toggleTracking,
