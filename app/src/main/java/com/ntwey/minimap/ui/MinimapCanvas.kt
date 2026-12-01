@@ -4,11 +4,14 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -18,6 +21,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -25,8 +30,10 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import com.ntwey.minimap.data.routing.WalkRoute
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.data.tiles.MercatorMath
 import kotlin.math.atan2
@@ -39,6 +46,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val WitcherGold = Color(0xFFE8B949)
+private val RouteBreadcrumb = Color(0xFFFFF4D2)
+private val RouteGlow = Color(0x55E8B949)
+private val GuidanceCyan = Color(0xFF38BDF8)
 private val DiscoveredTeal = Color(0xFF5EEAD4)
 private val RingStroke = Color(0xFF1F2937)
 private val FallbackLand = Color(0xFF0E141B)
@@ -46,20 +56,27 @@ private val FallbackGrid = Color(0xFF223040)
 private val PlayerCone = Color(0x33E8B949)
 
 private const val FOG_REVEAL_RADIUS_METERS = 50.0
+private const val POI_TAP_RADIUS_PX = 44f
 
 /**
  * Circular OLED Witcher-style minimap renderer:
  * 1. Base `#000000` (true black -> OLED pixels off in unvisited fog).
  * 2. Offscreen masked layer: soft radial fog-of-war clearings combined with `SrcIn`/`SrcAtop`
  *    so offline `.mbtiles` only appear inside explored areas.
- * 3. Unmasked HUD overlay: gold `?` sightseeing markers, off-screen rim chevrons, bezel ring & player arrow.
+ * 3. Unmasked HUD overlay: Witcher dotted street breadcrumb route toward the interested `?`,
+ *    next-street guidance chevron, gold `?` markers (tap any `?` to mark interested),
+ *    off-screen rim chevrons, bezel ring & player arrow.
  */
 @Composable
 fun MinimapCanvas(
     state: MinimapUiState,
     tileReader: MBTilesReader?,
+    onPoiTap: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val latestState by rememberUpdatedState(state)
+    val latestOnPoiTap by rememberUpdatedState(onPoiTap)
+
     val questionPaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.parseColor("#E8B949")
@@ -67,6 +84,16 @@ fun MinimapCanvas(
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textSize = 26f
             setShadowLayer(4f, 0f, 0f, android.graphics.Color.BLACK)
+        }
+    }
+
+    val interestedQuestionPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#FFFBEB")
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = 28f
+            setShadowLayer(5f, 0f, 0f, android.graphics.Color.BLACK)
         }
     }
 
@@ -86,7 +113,40 @@ fun MinimapCanvas(
         modifier = modifier
             .fillMaxSize()
             .clip(CircleShape)
-            .background(Color.Black),
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                detectTapGestures { tapOffset ->
+                    val s = latestState
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val zoomD = s.zoom.toDouble()
+                    val playerWorld = MercatorMath.latLonToWorldPixel(s.lat, s.lon, zoomD)
+                    val rotDeg = if (s.headingUp) -s.azimuthDegrees else 0f
+                    val rotRad = Math.toRadians(rotDeg.toDouble())
+                    val cosR = cos(rotRad).toFloat()
+                    val sinR = sin(rotRad).toFloat()
+
+                    var hitId: String? = null
+                    var bestDist = POI_TAP_RADIUS_PX
+                    for (poi in s.pois) {
+                        if (poi.discovered) continue
+                        val poiWorld = MercatorMath.latLonToWorldPixel(poi.lat, poi.lon, zoomD)
+                        val dx = (poiWorld.x - playerWorld.x).toFloat()
+                        val dy = (poiWorld.y - playerWorld.y).toFloat()
+                        val screenPos = Offset(
+                            center.x + (dx * cosR - dy * sinR),
+                            center.y + (dx * sinR + dy * cosR),
+                        )
+                        val dist = hypot(tapOffset.x - screenPos.x, tapOffset.y - screenPos.y)
+                        if (dist < bestDist) {
+                            bestDist = dist
+                            hitId = poi.id
+                        }
+                    }
+                    if (hitId != null) {
+                        latestOnPoiTap(hitId)
+                    }
+                }
+            },
     ) {
         // Pass 1: Offscreen fog-masked map layer (unvisited pixels stay transparent -> pure OLED black)
         Canvas(
@@ -98,8 +158,6 @@ fun MinimapCanvas(
             val zoomD = state.zoom.toDouble()
             val playerWorld = MercatorMath.latLonToWorldPixel(state.lat, state.lon, zoomD)
             val mpp = MercatorMath.metersPerPixel(state.lat, zoomD)
-            // Scale fog clearing proportionally to real-world meters:
-            // fills field of view when zoomed in (Z18-19) and shrinks to true tiny trail on pure black when zoomed out.
             val revealRadiusPx = (FOG_REVEAL_RADIUS_METERS / mpp)
                 .toFloat()
                 .coerceIn(2f, size.minDimension * 0.62f)
@@ -159,6 +217,18 @@ fun MinimapCanvas(
                 style = Stroke(width = 2.5f),
             )
 
+            // Witcher-style dotted street walking trail to the marked Interested '?' POI
+            state.activeRoute?.let { route ->
+                drawWalkingBreadcrumbs(
+                    route = route,
+                    zoom = zoomD,
+                    playerWorld = playerWorld,
+                    center = center,
+                    cosR = cosR,
+                    sinR = sinR,
+                )
+            }
+
             // Cardinal North marker around the rim
             val northAngleRad = Math.toRadians((mapRotationDeg - 90f).toDouble())
             val northPos = Offset(
@@ -169,39 +239,53 @@ fun MinimapCanvas(
                 canvas.nativeCanvas.drawText("N", northPos.x, northPos.y + 6f, northPaint)
             }
 
-            // Collect off-screen undiscovered POIs to draw edge chevrons toward the closest 2
-            val offscreenUndiscovered = mutableListOf<Pair<Double, Float>>()
+            // Collect off-screen undiscovered POIs to draw edge chevrons
+            val offscreenUndiscovered = mutableListOf<Triple<Double, Float, Boolean>>()
 
             for (poi in state.pois) {
                 val poiWorld = MercatorMath.latLonToWorldPixel(poi.lat, poi.lon, zoomD)
                 val dx = (poiWorld.x - playerWorld.x).toFloat()
                 val dy = (poiWorld.y - playerWorld.y).toFloat()
 
-                // Apply map rotation around center
                 val rx = dx * cosR - dy * sinR
                 val ry = dx * sinR + dy * cosR
                 val distPx = hypot(rx, ry)
                 val screenPos = Offset(center.x + rx, center.y + ry)
+                val isInterested = poi.id == state.interestedPoiId && !poi.discovered
 
                 if (distPx <= radius - 18f) {
-                    if (poi.discovered) {
-                        drawDiscoveredMarker(screenPos)
-                    } else {
-                        drawUndiscoveredQuestionMark(screenPos, questionPaint)
+                    when {
+                        poi.discovered -> drawDiscoveredMarker(screenPos)
+                        isInterested -> drawInterestedQuestionMark(screenPos, interestedQuestionPaint)
+                        else -> drawUndiscoveredQuestionMark(screenPos, questionPaint)
                     }
                 } else if (!poi.discovered) {
                     val angle = atan2(ry, rx)
-                    offscreenUndiscovered.add(distPx.toDouble() to angle)
+                    offscreenUndiscovered.add(Triple(distPx.toDouble(), angle, isInterested))
                 }
             }
 
-            // Witcher-style gold edge chevrons pointing to the 2 closest off-screen '?' landmarks
-            offscreenUndiscovered
-                .sortedBy { it.first }
-                .take(2)
-                .forEach { (_, angleRad) ->
-                    drawRimChevron(center = center, rimRadius = radius - 10f, angleRad = angleRad)
+            // Draw rim chevrons: always prioritize the Interested '?' if off-screen, plus closest 2
+            val sortedOffscreen = offscreenUndiscovered.sortedWith(
+                compareByDescending<Triple<Double, Float, Boolean>> { it.third }
+                    .thenBy { it.first }
+            )
+            sortedOffscreen.take(2).forEach { (_, angleRad, isInterested) ->
+                drawRimChevron(
+                    center = center,
+                    rimRadius = radius - 10f,
+                    angleRad = angleRad,
+                    highlighted = isInterested,
+                )
+            }
+
+            // Next-street walking direction pointer right around the player (shows immediate turn!)
+            state.nextStepBearingDegrees?.let { stepBearing ->
+                val screenStepAngle = stepBearing + mapRotationDeg
+                rotate(degrees = screenStepAngle, pivot = center) {
+                    drawNextStepPointer(center)
                 }
+            }
 
             // Player vision cone + directional navigation arrow
             rotate(degrees = arrowRotationDeg, pivot = center) {
@@ -209,6 +293,84 @@ fun MinimapCanvas(
             }
         }
     }
+}
+
+private fun DrawScope.drawWalkingBreadcrumbs(
+    route: WalkRoute,
+    zoom: Double,
+    playerWorld: MercatorMath.WorldPixel,
+    center: Offset,
+    cosR: Float,
+    sinR: Float,
+) {
+    if (route.points.size < 2) return
+
+    val screenPts = route.points.map { pt ->
+        val world = MercatorMath.latLonToWorldPixel(pt.lat, pt.lon, zoom)
+        val dx = (world.x - playerWorld.x).toFloat()
+        val dy = (world.y - playerWorld.y).toFloat()
+        Offset(
+            center.x + (dx * cosR - dy * sinR),
+            center.y + (dx * sinR + dy * cosR),
+        )
+    }
+
+    // Subtle glowing route path along streets
+    val path = Path().apply {
+        moveTo(screenPts.first().x, screenPts.first().y)
+        for (i in 1 until screenPts.size) {
+            lineTo(screenPts[i].x, screenPts[i].y)
+        }
+    }
+    drawPath(
+        path = path,
+        color = if (route.isStreetRouted) RouteGlow else Color(0x3394A3B8),
+        style = Stroke(
+            width = if (route.isStreetRouted) 7f else 3f,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        ),
+    )
+
+    // Evenly-spaced Witcher-style breadcrumb dots along the walking route
+    val dotSpacing = if (route.isStreetRouted) 13f else 18f
+    val dotRadius = if (route.isStreetRouted) 3.1f else 2.4f
+    val dotColor = if (route.isStreetRouted) RouteBreadcrumb else WitcherGold.copy(alpha = 0.7f)
+
+    var carry = dotSpacing // Start first dot slightly ahead of the player arrow
+    for (i in 1 until screenPts.size) {
+        val a = screenPts[i - 1]
+        val b = screenPts[i]
+        val segLen = hypot(b.x - a.x, b.y - a.y)
+        if (segLen < 0.5f) continue
+
+        var distAlong = carry
+        while (distAlong <= segLen) {
+            val t = distAlong / segLen
+            val px = a.x + (b.x - a.x) * t
+            val py = a.y + (b.y - a.y) * t
+            if (px >= -10f && px <= size.width + 10f && py >= -10f && py <= size.height + 10f) {
+                drawCircle(color = Color.Black, radius = dotRadius + 1.2f, center = Offset(px, py))
+                drawCircle(color = dotColor, radius = dotRadius, center = Offset(px, py))
+            }
+            distAlong += dotSpacing
+        }
+        carry = distAlong - segLen
+    }
+}
+
+private fun DrawScope.drawNextStepPointer(center: Offset) {
+    // Crisp sky-blue street-turn chevron orbiting just ahead of the player arrow
+    val tipY = center.y - 28f
+    val pointer = Path().apply {
+        moveTo(center.x, tipY - 7f)
+        lineTo(center.x + 6f, tipY + 4f)
+        lineTo(center.x, tipY + 1f)
+        lineTo(center.x - 6f, tipY + 4f)
+        close()
+    }
+    drawPath(pointer, color = Color.Black, style = Stroke(width = 3f))
+    drawPath(pointer, color = GuidanceCyan)
 }
 
 private fun DrawScope.drawRevealCircle(center: Offset, radiusPx: Float) {
@@ -239,7 +401,6 @@ private fun DrawScope.drawOfflineTiles(
     val scaledTilePx = MercatorMath.TILE_SIZE * scaleFactor
     val maxTileIndex = (1 shl tileZoom) - 1
 
-    // Cover full rotated watch diagonal
     val halfDiag = hypot(size.width.toDouble(), size.height.toDouble()) / 2.0
     val minTileX = floor((playerWorld.x - halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
     val maxTileX = ceil((playerWorld.x + halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
@@ -309,6 +470,20 @@ private fun DrawScope.drawUndiscoveredQuestionMark(pos: Offset, paint: Paint) {
     }
 }
 
+private fun DrawScope.drawInterestedQuestionMark(pos: Offset, paint: Paint) {
+    drawCircle(color = GuidanceCyan.copy(alpha = 0.28f), radius = 21f, center = pos)
+    drawCircle(color = Color(0xE60A0D10), radius = 15f, center = pos)
+    drawCircle(
+        color = GuidanceCyan,
+        radius = 15f,
+        center = pos,
+        style = Stroke(width = 2.4f),
+    )
+    drawIntoCanvas { canvas ->
+        canvas.nativeCanvas.drawText("?", pos.x, pos.y + 10f, paint)
+    }
+}
+
 private fun DrawScope.drawDiscoveredMarker(pos: Offset) {
     val r = 7f
     val diamond = Path().apply {
@@ -322,18 +497,23 @@ private fun DrawScope.drawDiscoveredMarker(pos: Offset) {
     drawPath(diamond, color = Color.Black, style = Stroke(width = 1.5f))
 }
 
-private fun DrawScope.drawRimChevron(center: Offset, rimRadius: Float, angleRad: Float) {
+private fun DrawScope.drawRimChevron(
+    center: Offset,
+    rimRadius: Float,
+    angleRad: Float,
+    highlighted: Boolean,
+) {
     val tip = Offset(
         center.x + cos(angleRad) * (rimRadius + 4f),
         center.y + sin(angleRad) * (rimRadius + 4f),
     )
     val left = Offset(
-        center.x + cos(angleRad - 0.06f) * (rimRadius - 7f),
-        center.y + sin(angleRad - 0.06f) * (rimRadius - 7f),
+        center.x + cos(angleRad - 0.065f) * (rimRadius - 8f),
+        center.y + sin(angleRad - 0.065f) * (rimRadius - 8f),
     )
     val right = Offset(
-        center.x + cos(angleRad + 0.06f) * (rimRadius - 7f),
-        center.y + sin(angleRad + 0.06f) * (rimRadius - 7f),
+        center.x + cos(angleRad + 0.065f) * (rimRadius - 8f),
+        center.y + sin(angleRad + 0.065f) * (rimRadius - 8f),
     )
     val chevron = Path().apply {
         moveTo(tip.x, tip.y)
@@ -341,11 +521,10 @@ private fun DrawScope.drawRimChevron(center: Offset, rimRadius: Float, angleRad:
         lineTo(right.x, right.y)
         close()
     }
-    drawPath(chevron, color = WitcherGold)
+    drawPath(chevron, color = if (highlighted) GuidanceCyan else WitcherGold)
 }
 
 private fun DrawScope.drawPlayerArrow(center: Offset) {
-    // Subtle directional vision cone
     val cone = Path().apply {
         moveTo(center.x, center.y)
         lineTo(center.x - 18f, center.y - 38f)
@@ -354,7 +533,6 @@ private fun DrawScope.drawPlayerArrow(center: Offset) {
     }
     drawPath(cone, color = PlayerCone)
 
-    // Crisp gold navigation arrow
     val arrow = Path().apply {
         moveTo(center.x, center.y - 13f)
         lineTo(center.x + 9f, center.y + 10f)

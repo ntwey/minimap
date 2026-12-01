@@ -127,8 +127,14 @@ class TestPackCity(unittest.TestCase):
 
             pois_out = out_dir / "bern_pois.json"
             mbtiles_out = out_dir / "bern.mbtiles"
+            graph_out = out_dir / "bern_walk_graph.json"
             self.assertTrue(pois_out.exists())
             self.assertTrue(mbtiles_out.exists())
+            self.assertTrue(graph_out.exists())
+
+            graph_data = json.loads(graph_out.read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(graph_data["nodes"]), 2)
+            self.assertGreaterEqual(len(graph_data["edges"]), 1)
 
             pois_data = json.loads(pois_out.read_text(encoding="utf-8"))
             self.assertEqual(len(pois_data), 2)

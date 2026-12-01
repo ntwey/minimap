@@ -9,6 +9,10 @@ import com.ntwey.minimap.data.CityPackLoader
 import com.ntwey.minimap.data.db.AppDatabase
 import com.ntwey.minimap.data.db.PoiEntity
 import com.ntwey.minimap.data.db.VisitedCellEntity
+import com.ntwey.minimap.data.routing.LatLon
+import com.ntwey.minimap.data.routing.WalkGraph
+import com.ntwey.minimap.data.routing.WalkRoute
+import com.ntwey.minimap.data.routing.WalkRouter
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.data.tiles.MercatorMath
 import com.ntwey.minimap.location.FogDiscoveryEngine
@@ -36,14 +40,21 @@ data class MinimapUiState(
     val headingUp: Boolean = false,
     val hasGpsFix: Boolean = false,
     val hasOfflineTiles: Boolean = false,
+    val hasWalkGraph: Boolean = false,
     val cityName: String = "Demo Area",
     val isSimWalking: Boolean = false,
     val visibleFogCells: List<VisitedCellEntity> = emptyList(),
     val pois: List<PoiEntity> = emptyList(),
+    val interestedPoiId: String? = null,
+    val activeRoute: WalkRoute? = null,
+    val nextStepBearingDegrees: Float? = null,
     val activeDiscovery: PoiEntity? = null,
 ) {
     val discoveredCount: Int get() = pois.count { it.discovered }
     val totalPoiCount: Int get() = pois.size
+
+    val interestedPoi: PoiEntity?
+        get() = interestedPoiId?.let { id -> pois.firstOrNull { it.id == id && !it.discovered } }
 
     val nearestUndiscovered: Pair<PoiEntity, Double>?
         get() = pois
@@ -71,7 +82,11 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     var tileReader: MBTilesReader? = null
         private set
 
+    @Volatile
+    private var walkGraph: WalkGraph? = null
+
     private var simWalkJob: Job? = null
+    private var routeJob: Job? = null
     private var bannerDismissJob: Job? = null
 
     init {
@@ -84,6 +99,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             val pack = cityPackLoader.loadCityPack()
             tileReader?.close()
             tileReader = pack.reader
+            walkGraph = pack.walkGraph
 
             val readerMin = (pack.reader?.metadata?.minZoom ?: 13).toFloat()
             val readerMax = (pack.reader?.metadata?.maxZoom ?: 17).toFloat()
@@ -99,17 +115,29 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                     minZoom = minZ,
                     maxZoom = maxZ,
                     hasOfflineTiles = pack.reader != null,
+                    hasWalkGraph = pack.walkGraph != null,
                     cityName = pack.reader?.metadata?.name ?: "Demo Area",
                 )
             }
             refreshVisibleFogCells()
+            recomputeActiveRoute()
         }
     }
 
     private fun observeDatabaseAndTracking() {
         viewModelScope.launch {
             dao.observeAllPois().collect { pois ->
-                _uiState.update { it.copy(pois = pois) }
+                _uiState.update { state ->
+                    val stillUndiscovered = state.interestedPoiId?.let { id ->
+                        pois.any { it.id == id && !it.discovered }
+                    } ?: false
+                    state.copy(
+                        pois = pois,
+                        interestedPoiId = if (stillUndiscovered) state.interestedPoiId else null,
+                        activeRoute = if (stillUndiscovered) state.activeRoute else null,
+                        nextStepBearingDegrees = if (stillUndiscovered) state.nextStepBearingDegrees else null,
+                    )
+                }
             }
         }
 
@@ -130,6 +158,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                         )
                     }
                     refreshVisibleFogCells()
+                    recomputeActiveRoute()
                 }
             }
         }
@@ -158,8 +187,75 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * Indoor demo walk: walks smoothly toward the nearest undiscovered '?' POI so you can
-     * verify fog-of-war clearing, '?' discovery, and Pixel Watch 3 haptics at your desk.
+     * Mark or unmark a specific '?' POI as Interested to display an on-foot street walking route.
+     */
+    fun toggleInterestedPoi(poiId: String) {
+        val current = _uiState.value
+        val target = current.pois.firstOrNull { it.id == poiId && !it.discovered }
+        if (current.interestedPoiId == poiId || target == null) {
+            _uiState.update {
+                it.copy(
+                    interestedPoiId = null,
+                    activeRoute = null,
+                    nextStepBearingDegrees = null,
+                )
+            }
+            triggerShortTickHaptic()
+            return
+        }
+
+        _uiState.update { it.copy(interestedPoiId = target.id) }
+        triggerShortTickHaptic()
+        recomputeActiveRoute()
+    }
+
+    /**
+     * Quick-toggle Interested target: pins the nearest undiscovered '?' (or clears if one is pinned).
+     */
+    fun togglePinNearestPoi() {
+        val state = _uiState.value
+        if (state.interestedPoiId != null) {
+            _uiState.update {
+                it.copy(
+                    interestedPoiId = null,
+                    activeRoute = null,
+                    nextStepBearingDegrees = null,
+                )
+            }
+            triggerShortTickHaptic()
+            return
+        }
+
+        val nearest = state.nearestUndiscovered?.first ?: return
+        _uiState.update { it.copy(interestedPoiId = nearest.id) }
+        triggerShortTickHaptic()
+        recomputeActiveRoute()
+    }
+
+    private fun recomputeActiveRoute() {
+        val state = _uiState.value
+        val target = state.interestedPoi ?: return
+        val start = LatLon(state.lat, state.lon)
+        val goal = LatLon(target.lat, target.lon)
+        val graphSnapshot = walkGraph
+
+        routeJob?.cancel()
+        routeJob = viewModelScope.launch(Dispatchers.Default) {
+            val route = WalkRouter.findRoute(graphSnapshot, start, goal)
+            val bearing = WalkRouter.nextGuidanceBearing(start, route)
+            _uiState.update { current ->
+                if (current.interestedPoiId != target.id) current
+                else current.copy(
+                    activeRoute = route,
+                    nextStepBearingDegrees = bearing,
+                )
+            }
+        }
+    }
+
+    /**
+     * Indoor demo walk: follows the active street walking route (if a '?' is marked Interested)
+     * or walks toward the nearest undiscovered '?' so you can test navigation & discovery indoors.
      */
     fun toggleSimWalk() {
         if (simWalkJob?.isActive == true) {
@@ -174,21 +270,22 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             var angleRad = 0.0
             while (isActive) {
                 val state = _uiState.value
-                val target = state.nearestUndiscovered?.first
+                val routeBearing = state.nextStepBearingDegrees
+                val target = state.interestedPoi ?: state.nearestUndiscovered?.first
                 val stepLat: Double
                 val stepLon: Double
 
-                if (target != null) {
-                    val bearingRad = Math.toRadians(
-                        MercatorMath.bearingDegrees(state.lat, state.lon, target.lat, target.lon)
-                            .toDouble()
+                if (routeBearing != null || target != null) {
+                    val deg = routeBearing ?: MercatorMath.bearingDegrees(
+                        state.lat, state.lon, target!!.lat, target.lon
                     )
+                    val bearingRad = Math.toRadians(deg.toDouble())
                     // ~14 m per step (~2x walking speed for snappy indoor testing)
                     val stepDegLat = 14.0 / 111_320.0
                     val cosLat = cos(Math.toRadians(state.lat)).coerceAtLeast(0.1)
                     stepLat = state.lat + cos(bearingRad) * stepDegLat
                     stepLon = state.lon + sin(bearingRad) * (stepDegLat / cosLat)
-                    _uiState.update { it.copy(azimuthDegrees = Math.toDegrees(bearingRad).toFloat()) }
+                    _uiState.update { it.copy(azimuthDegrees = deg) }
                 } else {
                     angleRad += 0.25
                     stepLat = state.lat + cos(angleRad) * 0.00010
@@ -198,10 +295,11 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update { it.copy(lat = stepLat, lon = stepLon) }
                 val step = simFogEngine.onPositionUpdate(stepLat, stepLon)
                 if (step.newlyDiscoveredPois.isNotEmpty()) {
-                    triggerLocalHaptic()
+                    triggerDiscoveryHaptic()
                     step.newlyDiscoveredPois.forEach { showDiscoveryBanner(it) }
                 }
                 refreshVisibleFogCells()
+                recomputeActiveRoute()
                 delay(700L)
             }
         }
@@ -210,8 +308,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     private fun refreshVisibleFogCells() {
         val state = _uiState.value
         viewModelScope.launch(Dispatchers.IO) {
-            // Query a generous box around the viewport (~350 px radius at current zoom)
-            val halfSpanMeters = MercatorMath.metersPerPixel(state.lat, state.zoom.toDouble()) * 320.0
+            val halfSpanMeters = MercatorMath.metersPerPixel(state.lat, state.zoom.toDouble()) * 360.0
             val dLat = halfSpanMeters / 111_320.0
             val cosLat = cos(Math.toRadians(state.lat)).coerceAtLeast(0.1)
             val dLon = dLat / cosLat
@@ -241,7 +338,12 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun triggerLocalHaptic() {
+    private fun triggerShortTickHaptic() {
+        val vm = getApplication<Application>().getSystemService(VibratorManager::class.java) ?: return
+        vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(30L, VibrationEffect.DEFAULT_AMPLITUDE))
+    }
+
+    private fun triggerDiscoveryHaptic() {
         val vm = getApplication<Application>().getSystemService(VibratorManager::class.java) ?: return
         vm.defaultVibrator.vibrate(
             VibrationEffect.createWaveform(longArrayOf(0, 60, 80, 120), -1)
@@ -250,6 +352,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         simWalkJob?.cancel()
+        routeJob?.cancel()
         bannerDismissJob?.cancel()
         tileReader?.close()
         tileReader = null

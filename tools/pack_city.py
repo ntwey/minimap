@@ -29,6 +29,7 @@ if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
 import build_mbtiles as bm  # noqa: E402
+import build_walk_graph as bwg  # noqa: E402
 import fetch_pois as fp  # noqa: E402
 
 
@@ -81,22 +82,19 @@ def resolve_city_pack_area(
 def push_pack_to_watch(
     pois_path: Path | None,
     mbtiles_path: Path | None,
+    walk_graph_path: Path | None,
     package_id: str,
 ) -> None:
     """Push generated city pack files to a connected Pixel Watch 3 over ADB."""
     remote_dir = f"/sdcard/Android/data/{package_id}/files/maps"
     print(f"\nPushing city pack to Pixel Watch 3 ({remote_dir})...")
     subprocess.run(["adb", "shell", "mkdir", "-p", remote_dir], check=True)
-    if mbtiles_path is not None and mbtiles_path.exists():
-        subprocess.run(
-            ["adb", "push", str(mbtiles_path), f"{remote_dir}/{mbtiles_path.name}"],
-            check=True,
-        )
-    if pois_path is not None and pois_path.exists():
-        subprocess.run(
-            ["adb", "push", str(pois_path), f"{remote_dir}/{pois_path.name}"],
-            check=True,
-        )
+    for local_file in (mbtiles_path, pois_path, walk_graph_path):
+        if local_file is not None and local_file.exists():
+            subprocess.run(
+                ["adb", "push", str(local_file), f"{remote_dir}/{local_file.name}"],
+                check=True,
+            )
     print("Push complete! Restart Minimap on your watch to load the new city pack.")
 
 
@@ -340,18 +338,22 @@ def main(argv: list[str] | None = None) -> int:
         breakdown = ", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none"
         print(f"  Saved {len(final_pois)} POIs ({breakdown}) -> {pois_path}")
 
-    # --- Step 2: Offline Dark-OLED Map Tiles (.mbtiles) ---
+    # --- Step 2: Offline Dark-OLED Map Tiles (.mbtiles) + Pedestrian Walk Graph ---
+    walk_graph_path = args.out_dir / f"{slug}_walk_graph.json"
+    produced_walk_graph: Path | None = None
+    map_osm_data: dict | None = shared_osm_api_data
+
     if not args.skip_tiles:
         if (
             not args.skip_pois
             and args.raw_map_osm is None
             and args.tile_url is None
-            and shared_osm_api_data is None
+            and map_osm_data is None
         ):
             # Brief breather so public Overpass mirrors don't throttle back-to-back calls
             import time
             time.sleep(2.0)
-        print("\n[2/2] Building dark-OLED .mbtiles...")
+        print("\n[2/3] Building dark-OLED .mbtiles...")
         if est_tiles > args.max_tiles:
             raise RuntimeError(
                 f"Area requires {est_tiles} tiles, exceeding --max-tiles={args.max_tiles}. "
@@ -377,13 +379,35 @@ def main(argv: list[str] | None = None) -> int:
             )
             bm.cmd_fetch(fetch_args)
         else:
+            if map_osm_data is None:
+                if args.raw_map_osm is not None:
+                    map_osm_data = json.loads(args.raw_map_osm.read_text(encoding="utf-8"))
+                elif args.source == "osm-api":
+                    map_osm_data = fp.fetch_osm_map_api(bbox)
+                else:
+                    map_query = bm.build_map_overpass_query(
+                        bbox, include_buildings=args.include_buildings
+                    )
+                    try:
+                        map_osm_data = fp.fetch_overpass(
+                            map_query, timeout=60, endpoints=overpass_endpoints
+                        )
+                    except RuntimeError as exc:
+                        if args.source == "overpass":
+                            raise
+                        print(
+                            f"Overpass mirrors unavailable ({exc}).\n"
+                            "Falling back to official OpenStreetMap /api/0.6/map.json..."
+                        )
+                        map_osm_data = fp.fetch_osm_map_api(bbox)
+
             render_args = argparse.Namespace(
                 city=None,
                 bbox=bbox.to_overpass_str(),
                 center=None,
                 radius_km=args.radius_km,
-                raw_osm=args.raw_map_osm,
-                preloaded_osm_data=shared_osm_api_data,
+                raw_osm=None,
+                preloaded_osm_data=map_osm_data,
                 zooms=args.zooms,
                 format=args.format,
                 scale=args.scale,
@@ -397,12 +421,24 @@ def main(argv: list[str] | None = None) -> int:
             )
             bm.cmd_render(render_args)
 
-    # --- Step 3: Push or print ADB commands ---
+    # --- Step 3: Offline Pedestrian Walk Graph (for on-watch A* street routing) ---
+    if map_osm_data is not None:
+        print("\n[3/3] Building offline pedestrian walk graph...")
+        walk_graph = bwg.build_walk_graph_from_osm(map_osm_data)
+        bwg.write_walk_graph(walk_graph, walk_graph_path)
+        size_kb = walk_graph_path.stat().st_size / 1024.0
+        print(
+            f"  Saved walk graph: {len(walk_graph['nodes'])} nodes, "
+            f"{len(walk_graph['edges'])} edges ({size_kb:.1f} KB) -> {walk_graph_path}"
+        )
+        produced_walk_graph = walk_graph_path
+
+    # --- Push or print ADB commands ---
     produced_pois = None if args.skip_pois else pois_path
     produced_mbtiles = None if args.skip_tiles else mbtiles_path
 
     if args.push:
-        push_pack_to_watch(produced_pois, produced_mbtiles, args.package_id)
+        push_pack_to_watch(produced_pois, produced_mbtiles, produced_walk_graph, args.package_id)
     else:
         remote_dir = f"/sdcard/Android/data/{args.package_id}/files/maps"
         print("\nReady! Push this city pack to your Pixel Watch 3:")
@@ -411,6 +447,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  adb push {produced_mbtiles} {remote_dir}/{produced_mbtiles.name}")
         if produced_pois is not None:
             print(f"  adb push {produced_pois} {remote_dir}/{produced_pois.name}")
+        if produced_walk_graph is not None:
+            print(f"  adb push {produced_walk_graph} {remote_dir}/{produced_walk_graph.name}")
 
     return 0
 

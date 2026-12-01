@@ -26,9 +26,11 @@ import androidx.wear.compose.material.Button
 import androidx.wear.compose.material.ButtonDefaults
 import androidx.wear.compose.material.Text
 import com.ntwey.minimap.data.tiles.MBTilesReader
+import kotlin.math.roundToInt
 
 private val PillBg = Color(0xB80A0D10)
 private val GoldAccent = Color(0xFFE8B949)
+private val CyanAccent = Color(0xFF38BDF8)
 
 @Composable
 fun MinimapScreen(
@@ -37,6 +39,8 @@ fun MinimapScreen(
     isAmbient: Boolean,
     hasLocationPermission: Boolean,
     onRequestPermission: () -> Unit,
+    onPoiTap: (String) -> Unit,
+    onTogglePinNearest: () -> Unit,
     onToggleHeadingUp: () -> Unit,
     onToggleSimWalk: () -> Unit,
 ) {
@@ -53,23 +57,50 @@ fun MinimapScreen(
         MinimapCanvas(
             state = state,
             tileReader = tileReader,
+            onPoiTap = onPoiTap,
         )
 
-        // Top discovery progress & live zoom pill
-        Box(
+        // Top discovery progress & live zoom pill (+ active walking target readout)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 12.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(PillBg)
-                .padding(horizontal = 10.dp, vertical = 3.dp),
+                .padding(top = 10.dp),
         ) {
-            Text(
-                text = "? ${state.discoveredCount}/${state.totalPoiCount} · Z%.1f".format(state.zoom),
-                color = GoldAccent,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(PillBg)
+                    .padding(horizontal = 10.dp, vertical = 3.dp),
+            ) {
+                Text(
+                    text = "? ${state.discoveredCount}/${state.totalPoiCount} · Z%.1f".format(state.zoom),
+                    color = GoldAccent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            state.activeRoute?.let { route ->
+                val meters = route.totalDistanceMeters.roundToInt()
+                val distText = if (meters >= 1000) "%.1f km".format(meters / 1000.0) else "$meters m"
+                val prefix = if (route.isStreetRouted) "→" else "~"
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xD90A0D10))
+                        .clickable(onClick = onTogglePinNearest)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "$prefix $distText",
+                        color = CyanAccent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
         }
 
         // Discovery toast banner when a '?' landmark is uncovered
@@ -116,9 +147,9 @@ fun MinimapScreen(
             }
         }
 
-        // Bottom compact control pills (Orientation mode + Indoor Sim Walk toggle)
+        // Bottom compact control pills (Orientation, Pin Interested '?', Sim Walk)
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -127,11 +158,19 @@ fun MinimapScreen(
             CompactPill(
                 label = if (state.headingUp) "HDG" else "N-UP",
                 highlighted = state.headingUp,
+                highlightColor = GoldAccent,
                 onClick = onToggleHeadingUp,
+            )
+            CompactPill(
+                label = if (state.interestedPoiId != null) "CLR ?" else "GO ?",
+                highlighted = state.interestedPoiId != null,
+                highlightColor = CyanAccent,
+                onClick = onTogglePinNearest,
             )
             CompactPill(
                 label = if (state.isSimWalking) "STOP" else "SIM",
                 highlighted = state.isSimWalking,
+                highlightColor = GoldAccent,
                 onClick = onToggleSimWalk,
             )
         }
@@ -184,14 +223,15 @@ fun MinimapScreen(
 private fun CompactPill(
     label: String,
     highlighted: Boolean,
+    highlightColor: Color,
     onClick: () -> Unit,
 ) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(if (highlighted) GoldAccent else PillBg)
+            .background(if (highlighted) highlightColor else PillBg)
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 4.dp),
     ) {
         Text(
             text = label,

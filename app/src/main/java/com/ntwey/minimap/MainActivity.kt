@@ -89,6 +89,8 @@ class MainActivity : ComponentActivity() {
                     isAmbient = isAmbient,
                     hasLocationPermission = hasLocationPermission,
                     onRequestPermission = ::requestRequiredPermissions,
+                    onPoiTap = viewModel::toggleInterestedPoi,
+                    onTogglePinNearest = viewModel::togglePinNearestPoi,
                     onToggleHeadingUp = viewModel::toggleHeadingUp,
                     onToggleSimWalk = viewModel::toggleSimWalk,
                 )
