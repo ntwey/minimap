@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -49,7 +50,7 @@ private val FallbackLand = Color(0xFF0E141B)
 private val FallbackGrid = Color(0xFF223040)
 private val PlayerCone = Color(0x33E8B949)
 
-private const val FOG_REVEAL_RADIUS_METERS = 48.0
+private const val FOG_REVEAL_RADIUS_METERS = 50.0
 
 /**
  * Circular OLED Witcher-style minimap renderer:
@@ -101,7 +102,7 @@ fun MinimapCanvas(
             .focusRequester(focusRequester)
             .focusable()
             .onRotaryScrollEvent { event ->
-                val delta = (-event.verticalScrollPixels / 180f).coerceIn(-0.45f, 0.45f)
+                val delta = (-event.verticalScrollPixels / 140f).coerceIn(-0.55f, 0.55f)
                 if (delta != 0f) {
                     onCrownZoomDelta(delta)
                 }
@@ -118,9 +119,11 @@ fun MinimapCanvas(
             val zoomD = state.zoom.toDouble()
             val playerWorld = MercatorMath.latLonToWorldPixel(state.lat, state.lon, zoomD)
             val mpp = MercatorMath.metersPerPixel(state.lat, zoomD)
+            // Scale fog clearing proportionally to real-world meters:
+            // fills field of view when zoomed in (Z18-19) and shrinks to true tiny trail on pure black when zoomed out.
             val revealRadiusPx = (FOG_REVEAL_RADIUS_METERS / mpp)
                 .toFloat()
-                .coerceIn(16f, size.minDimension * 0.48f)
+                .coerceIn(2f, size.minDimension * 0.62f)
 
             rotate(degrees = mapRotationDeg, pivot = center) {
                 // Step A: Build feathered fog-clearing alpha mask (current position + all visited cells)
@@ -275,6 +278,7 @@ private fun DrawScope.drawOfflineTiles(
                 dstOffset = IntOffset(left, top),
                 dstSize = IntSize(drawSize, drawSize),
                 blendMode = BlendMode.SrcAtop,
+                filterQuality = FilterQuality.Medium,
             )
         }
     }

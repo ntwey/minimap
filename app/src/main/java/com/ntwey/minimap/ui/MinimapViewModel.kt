@@ -29,9 +29,9 @@ import kotlin.math.sin
 data class MinimapUiState(
     val lat: Double = CityPackLoader.DEFAULT_LAT,
     val lon: Double = CityPackLoader.DEFAULT_LON,
-    val zoom: Float = 16f,
-    val minZoom: Float = 13f,
-    val maxZoom: Float = 17.5f,
+    val zoom: Float = DEFAULT_WALKING_ZOOM,
+    val minZoom: Float = 12.5f,
+    val maxZoom: Float = 19.5f,
     val azimuthDegrees: Float = 0f,
     val headingUp: Boolean = false,
     val hasGpsFix: Boolean = false,
@@ -51,6 +51,10 @@ data class MinimapUiState(
             .filter { !it.discovered }
             .map { poi -> poi to MercatorMath.haversineMeters(lat, lon, poi.lat, poi.lon) }
             .minByOrNull { it.second }
+
+    companion object {
+        const val DEFAULT_WALKING_ZOOM = 18.2f
+    }
 }
 
 class MinimapViewModel(application: Application) : AndroidViewModel(application) {
@@ -81,14 +85,17 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             tileReader?.close()
             tileReader = pack.reader
 
-            val minZ = (pack.reader?.metadata?.minZoom ?: 13).toFloat()
-            val maxZ = (pack.reader?.metadata?.maxZoom ?: 17).toFloat() + 0.5f
+            val readerMin = (pack.reader?.metadata?.minZoom ?: 13).toFloat()
+            val readerMax = (pack.reader?.metadata?.maxZoom ?: 17).toFloat()
+            val minZ = minOf(readerMin, 12.5f)
+            val maxZ = maxOf(readerMax + 2.5f, 19.5f)
+            val startZoom = MinimapUiState.DEFAULT_WALKING_ZOOM.coerceIn(minZ, maxZ)
 
             _uiState.update { state ->
                 state.copy(
                     lat = if (state.hasGpsFix) state.lat else pack.initialLat,
                     lon = if (state.hasGpsFix) state.lon else pack.initialLon,
-                    zoom = pack.initialZoom.coerceIn(minZ, maxZ),
+                    zoom = startZoom,
                     minZoom = minZ,
                     maxZoom = maxZ,
                     hasOfflineTiles = pack.reader != null,
