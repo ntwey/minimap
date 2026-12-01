@@ -5,15 +5,30 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
 import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Lightweight, zero-dependency SQLite `.mbtiles` reader with an in-memory LRU Bitmap cache.
+ * Lightweight, zero-dependency SQLite `.mbtiles` reader with an in-memory LRU [ImageBitmap] cache
+ * and non-blocking async decoding so the Compose draw thread never stalls on SQLite/WebP I/O.
  */
 class MBTilesReader(val file: File) : Closeable {
 
     data class TileKey(val z: Int, val x: Int, val y: Int)
+
+    private data class CachedTile(
+        val bitmap: Bitmap,
+        val imageBitmap: ImageBitmap,
+    )
 
     data class Bounds(
         val west: Double,
@@ -43,10 +58,18 @@ class MBTilesReader(val file: File) : Closeable {
 
     val metadata: Metadata = readMetadata()
 
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     // ~16 MB bitmap cache (holds ~64 decoded 256x256 ARGB_8888 tiles smoothly)
-    private val cache = object : LruCache<TileKey, Bitmap>(16 * 1024 * 1024) {
-        override fun sizeOf(key: TileKey, value: Bitmap): Int = value.byteCount
+    private val cache = object : LruCache<TileKey, CachedTile>(16 * 1024 * 1024) {
+        override fun sizeOf(key: TileKey, value: CachedTile): Int = value.bitmap.byteCount
     }
+
+    private val inFlight = ConcurrentHashMap.newKeySet<TileKey>()
+    private val missingKeys = ConcurrentHashMap.newKeySet<TileKey>()
+
+    @Volatile
+    private var closed = false
 
     private fun readMetadata(): Metadata {
         val map = mutableMapOf<String, String>()
@@ -101,19 +124,73 @@ class MBTilesReader(val file: File) : Closeable {
     }
 
     /**
-     * Load a tile using standard top-down XYZ coordinates (automatically flips Y to TMS).
-     * Returns null if the tile is not present in this `.mbtiles` archive.
+     * Pure in-memory lookup safe to call during Compose's Draw pass (never touches SQLite or decodes).
+     */
+    fun getCachedTile(zoom: Int, xyzX: Int, xyzY: Int): ImageBitmap? {
+        if (closed) return null
+        return cache.get(TileKey(zoom, xyzX, xyzY))?.imageBitmap
+    }
+
+    fun isKnownMissing(zoom: Int, xyzX: Int, xyzY: Int): Boolean =
+        missingKeys.contains(TileKey(zoom, xyzX, xyzY))
+
+    /**
+     * Schedule an asynchronous SQLite read + WebP/PNG decode on [Dispatchers.IO].
+     * Deduplicates concurrent requests for the same tile and notifies [onLoaded] on the Main thread.
+     */
+    fun requestTileAsync(zoom: Int, xyzX: Int, xyzY: Int, onLoaded: () -> Unit) {
+        if (closed) return
+        val key = TileKey(zoom, xyzX, xyzY)
+        if (cache.get(key) != null || missingKeys.contains(key)) return
+        if (!inFlight.add(key)) return
+
+        ioScope.launch {
+            try {
+                val decoded = decodeTileFromDb(key)
+                if (closed) return@launch
+                if (decoded != null) {
+                    cache.put(key, decoded)
+                } else {
+                    if (missingKeys.size > MAX_MISSING_CACHE) {
+                        missingKeys.clear()
+                    }
+                    missingKeys.add(key)
+                }
+                withContext(Dispatchers.Main) {
+                    if (!closed) onLoaded()
+                }
+            } finally {
+                inFlight.remove(key)
+            }
+        }
+    }
+
+    /**
+     * Synchronous tile load using standard top-down XYZ coordinates (automatically flips Y to TMS).
+     * Prefer [getCachedTile] + [requestTileAsync] on the UI thread.
      */
     fun getTile(zoom: Int, xyzX: Int, xyzY: Int): Bitmap? {
-        if (!db.isOpen) return null
+        if (closed || !db.isOpen) return null
         val key = TileKey(zoom, xyzX, xyzY)
-        cache.get(key)?.let { return it }
+        cache.get(key)?.let { return it.bitmap }
+        if (missingKeys.contains(key)) return null
 
-        val tmsY = MercatorMath.xyzToTms(zoom, xyzY)
+        val decoded = decodeTileFromDb(key)
+        if (decoded != null) {
+            cache.put(key, decoded)
+            return decoded.bitmap
+        }
+        missingKeys.add(key)
+        return null
+    }
+
+    private fun decodeTileFromDb(key: TileKey): CachedTile? {
+        if (closed || !db.isOpen) return null
+        val tmsY = MercatorMath.xyzToTms(key.z, key.y)
         val blob: ByteArray = runCatching {
             db.rawQuery(
                 "SELECT tile_data FROM tiles WHERE zoom_level = ? AND tile_column = ? AND tile_row = ?",
-                arrayOf(zoom.toString(), xyzX.toString(), tmsY.toString()),
+                arrayOf(key.z.toString(), key.x.toString(), tmsY.toString()),
             ).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getBlob(0) else null
             }
@@ -124,11 +201,14 @@ class MBTilesReader(val file: File) : Closeable {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val bitmap = BitmapFactory.decodeByteArray(blob, 0, blob.size, options) ?: return null
-        cache.put(key, bitmap)
-        return bitmap
+        return CachedTile(bitmap = bitmap, imageBitmap = bitmap.asImageBitmap())
     }
 
     override fun close() {
+        closed = true
+        ioScope.cancel()
+        inFlight.clear()
+        missingKeys.clear()
         cache.evictAll()
         if (db.isOpen) {
             db.close()
@@ -137,5 +217,6 @@ class MBTilesReader(val file: File) : Closeable {
 
     companion object {
         private const val TAG = "MBTilesReader"
+        private const val MAX_MISSING_CACHE = 2048
     }
 }

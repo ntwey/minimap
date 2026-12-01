@@ -29,6 +29,7 @@ class CompassManager(
     private val rotationMatrix = FloatArray(9)
     private val orientationAngles = FloatArray(3)
     private var smoothedAzimuth: Float? = null
+    private var lastEmittedAzimuth: Float? = null
 
     private val _azimuthDegrees = MutableStateFlow(0f)
     val azimuthDegrees: StateFlow<Float> = _azimuthDegrees.asStateFlow()
@@ -72,13 +73,24 @@ class CompassManager(
             (prev + delta * SMOOTHING_ALPHA + 360f) % 360f
         }
         smoothedAzimuth = next
-        _azimuthDegrees.value = next
+
+        val lastEmitted = lastEmittedAzimuth
+        if (lastEmitted == null || angularDeltaDegrees(lastEmitted, next) >= EMIT_DEADBAND_DEG) {
+            lastEmittedAzimuth = next
+            _azimuthDegrees.value = next
+        }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     companion object {
         private const val SMOOTHING_ALPHA = 0.22f
+        private const val EMIT_DEADBAND_DEG = 1.0f
+
+        internal fun angularDeltaDegrees(a: Float, b: Float): Float {
+            val diff = ((b - a + 540f) % 360f) - 180f
+            return kotlin.math.abs(diff)
+        }
 
         /**
          * Compensates for the +90° clockwise crown alignment on Pixel Watch 3 so the player
