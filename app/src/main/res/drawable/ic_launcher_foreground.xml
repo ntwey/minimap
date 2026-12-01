@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Subtle outer minimap ring -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,22 A32,32 0 1,1 53.99,22 Z"
+        android:strokeWidth="2.5"
+        android:strokeColor="#334155" />
+    <!-- Gold player navigation arrow -->
+    <path
+        android:fillColor="#E8B949"
+        android:pathData="M54,32 L68,68 L54,60 L40,68 Z" />
+</vector>

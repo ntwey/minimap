@@ -1,0 +1,205 @@
+package com.ntwey.minimap.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.wear.compose.material.Button
+import androidx.wear.compose.material.ButtonDefaults
+import androidx.wear.compose.material.Text
+import com.ntwey.minimap.data.tiles.MBTilesReader
+
+private val PillBg = Color(0xB80A0D10)
+private val GoldAccent = Color(0xFFE8B949)
+
+@Composable
+fun MinimapScreen(
+    state: MinimapUiState,
+    tileReader: MBTilesReader?,
+    isAmbient: Boolean,
+    hasLocationPermission: Boolean,
+    onRequestPermission: () -> Unit,
+    onCrownZoomDelta: (Float) -> Unit,
+    onToggleHeadingUp: () -> Unit,
+    onToggleSimWalk: () -> Unit,
+) {
+    if (isAmbient) {
+        AmbientMinimapView(state = state)
+        return
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
+        MinimapCanvas(
+            state = state,
+            tileReader = tileReader,
+            onCrownZoomDelta = onCrownZoomDelta,
+        )
+
+        // Top discovery progress pill
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(PillBg)
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+        ) {
+            Text(
+                text = "? ${state.discoveredCount}/${state.totalPoiCount}",
+                color = GoldAccent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+
+        // Discovery toast banner when a '?' landmark is uncovered
+        AnimatedVisibility(
+            visible = state.activeDiscovery != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 20.dp),
+        ) {
+            state.activeDiscovery?.let { poi ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xE60A0D10))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = "DISCOVERED",
+                        color = GoldAccent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        text = poi.name,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = poi.hint,
+                        color = Color(0xFF94A3B8),
+                        fontSize = 10.sp,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        // Bottom compact control pills (Orientation mode + Indoor Sim Walk toggle)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 14.dp),
+        ) {
+            CompactPill(
+                label = if (state.headingUp) "HDG" else "N-UP",
+                highlighted = state.headingUp,
+                onClick = onToggleHeadingUp,
+            )
+            CompactPill(
+                label = if (state.isSimWalking) "STOP" else "SIM",
+                highlighted = state.isSimWalking,
+                onClick = onToggleSimWalk,
+            )
+        }
+
+        // Permission prompt overlay if GPS hasn't been granted yet (can still dismiss/use SIM)
+        if (!hasLocationPermission && !state.isSimWalking) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xCC000000)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                ) {
+                    Text(
+                        text = "Allow GPS to clear fog of war",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Button(
+                        onClick = onRequestPermission,
+                        colors = ButtonDefaults.buttonColors(
+                            backgroundColor = GoldAccent,
+                            contentColor = Color.Black,
+                        ),
+                    ) {
+                        Text(
+                            text = "Grant",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                    }
+                    Text(
+                        text = "Or try Sim Walk",
+                        color = Color(0xFF94A3B8),
+                        fontSize = 11.sp,
+                        modifier = Modifier.clickable(onClick = onToggleSimWalk),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactPill(
+    label: String,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (highlighted) GoldAccent else PillBg)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text = label,
+            color = if (highlighted) Color.Black else Color(0xFFCBD5E1),
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
