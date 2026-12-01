@@ -43,6 +43,7 @@ from fetch_pois import (  # noqa: E402
     BoundingBox,
     USER_AGENT,
     bbox_from_center,
+    fetch_osm_map_api,
     fetch_overpass,
     geocode_city,
     parse_bbox_arg,
@@ -342,19 +343,17 @@ class RenderFeature:
 def build_map_overpass_query(
     bbox: BoundingBox,
     include_buildings: bool = False,
-    timeout: int = 90,
+    timeout: int = 45,
 ) -> str:
-    """Build a single Overpass QL query fetching map geometry (water, parks, roads)."""
+    """Build a fast 6-clause key-only Overpass QL query; fine tag filtering runs locally."""
     box = bbox.to_overpass_str()
     clauses = [
         f'  way["natural"="water"]({box});',
-        f'  relation["natural"="water"]({box});',
-        f'  way["waterway"~"^(river|riverbank|canal|stream)$"]({box});',
-        f'  way["landuse"~"^(reservoir|basin|forest|grass|meadow|recreation_ground|cemetery)$"]({box});',
-        f'  way["leisure"~"^(park|garden|nature_reserve|pitch)$"]({box});',
-        f'  way["natural"~"^(wood|grassland|heath)$"]({box});',
-        f'  way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|pedestrian|service|footway|path|cycleway|steps)(_link)?$"]({box});',
-        f'  way["railway"~"^(rail|light_rail|tram)$"]({box});',
+        f'  way["waterway"]({box});',
+        f'  way["leisure"]({box});',
+        f'  way["landuse"]({box});',
+        f'  way["highway"]({box});',
+        f'  way["railway"]({box});',
     ]
     if include_buildings:
         clauses.append(f'  way["building"]({box});')
@@ -592,17 +591,35 @@ def cmd_render(args: argparse.Namespace) -> int:
             f"exceeding --max-tiles={args.max_tiles}. Narrow the area/zooms or raise --max-tiles."
         )
 
-    if args.raw_osm is not None:
+    preloaded = getattr(args, "preloaded_osm_data", None)
+    if preloaded is not None:
+        osm_data = preloaded
+    elif args.raw_osm is not None:
         print(f"Loading OSM geometry from {args.raw_osm}...")
         osm_data = json.loads(args.raw_osm.read_text(encoding="utf-8"))
     else:
         print(f"Area: {area_label}")
         print(f"Bounding box: {bbox.to_overpass_str()}")
-        query = build_map_overpass_query(
-            bbox, include_buildings=args.include_buildings
-        )
-        print("Querying Overpass API for map geometry (single request)...")
-        osm_data = fetch_overpass(query)
+        source = getattr(args, "source", "auto")
+        overpass_url = getattr(args, "overpass_url", None)
+        endpoints = [overpass_url] if overpass_url else None
+        if source == "osm-api":
+            osm_data = fetch_osm_map_api(bbox)
+        else:
+            query = build_map_overpass_query(
+                bbox, include_buildings=args.include_buildings
+            )
+            print("Querying Overpass API for map geometry (single request)...")
+            try:
+                osm_data = fetch_overpass(query, timeout=60, endpoints=endpoints)
+            except RuntimeError as exc:
+                if source == "overpass":
+                    raise
+                print(
+                    f"Overpass mirrors unavailable ({exc}).\n"
+                    "Falling back to official OpenStreetMap /api/0.6/map.json..."
+                )
+                osm_data = fetch_osm_map_api(bbox)
 
     features = parse_osm_geometry(osm_data)
     features_by_layer: dict[str, list[RenderFeature]] = {}
@@ -931,6 +948,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Output .mbtiles path (default: city_packs/city.mbtiles).",
     )
     p_render.add_argument("--package-id", default="com.ntwey.minimap")
+    p_render.add_argument(
+        "--overpass-url",
+        default=None,
+        help="Optional custom Overpass API interpreter URL (overrides default mirror rotation).",
+    )
+    p_render.add_argument(
+        "--source",
+        choices=("auto", "overpass", "osm-api"),
+        default="auto",
+        help="Data backend: auto (Overpass with official OSM API fallback), overpass, or osm-api.",
+    )
     p_render.set_defaults(func=cmd_render)
 
     # fetch
