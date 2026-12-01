@@ -1,0 +1,38 @@
+# Android / Gradle / Kotlin
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.jks
+*.keystore
+google-services.json
+
+# Offline map packs & GIS data (keep large binaries out of Git)
+*.mbtiles
+*.osm.pbf
+*.pbf
+*.osm
+*.pmtiles
+city_packs/
+
+# Python tooling (city packager scripts)
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS & editor artifacts
+Thumbs.db
+*.swp
+*~
