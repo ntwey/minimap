@@ -91,7 +91,23 @@ Because the Pixel Watch 3 pogo-pin charger carries power only (no USB data), dep
 
 ## 4. Generating Offline City Packs
 
-Each city needs two files: `city.mbtiles` (offline dark-OLED map tiles) and `pois.json` (curated `?` sightseeing spots).
+Each city needs two files: `<city>.mbtiles` (offline dark-OLED map tiles) and `<city>_pois.json` (curated `?` sightseeing spots).
+
+### Fastest Way: One-Command City Pack (`tools/pack_city.py`)
+
+Enter just a city name to fetch both sightseeing POIs and dark-OLED tiles for the exact same area:
+
+```bash
+pip install pillow
+
+# Generates city_packs/bern_pois.json and city_packs/bern.mbtiles (2.5 km walking radius)
+python3 tools/pack_city.py "Bern"
+
+# Customize radius, density, buildings, or auto-push straight to your Pixel Watch 3:
+python3 tools/pack_city.py "Bern" --radius-km 3.0 --density balanced --include-buildings --push
+```
+
+If you want finer control over each step individually, use the two standalone scripts below.
 
 ### A. Sightseeing `?` Spots (`pois.json`) via `tools/fetch_pois.py`
 

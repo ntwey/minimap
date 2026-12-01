@@ -145,8 +145,18 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2.0 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
 
 
-def geocode_city(city: str, timeout: int = 20) -> tuple[str, BoundingBox]:
-    """Resolve a city name to a display label and bounding box via Nominatim."""
+@dataclass(frozen=True)
+class GeocodedPlace:
+    """Resolved city metadata from OpenStreetMap Nominatim."""
+
+    display_name: str
+    center_lat: float
+    center_lon: float
+    bbox: BoundingBox
+
+
+def geocode_city_details(city: str, timeout: int = 20) -> GeocodedPlace:
+    """Resolve a city name to display name, center coordinates, and bounding box via Nominatim."""
     params = urllib.parse.urlencode(
         {
             "q": city,
@@ -169,7 +179,41 @@ def geocode_city(city: str, timeout: int = 20) -> tuple[str, BoundingBox]:
     south, north, west, east = (float(v) for v in top["boundingbox"])
     bbox = BoundingBox(south=south, west=west, north=north, east=east)
     bbox.validate()
-    return top.get("display_name", city), bbox
+    center_lat = float(top.get("lat", (south + north) / 2.0))
+    center_lon = float(top.get("lon", (west + east) / 2.0))
+    return GeocodedPlace(
+        display_name=top.get("display_name", city),
+        center_lat=center_lat,
+        center_lon=center_lon,
+        bbox=bbox,
+    )
+
+
+def geocode_city(city: str, timeout: int = 20) -> tuple[str, BoundingBox]:
+    """Resolve a city name to a display label and bounding box via Nominatim."""
+    place = geocode_city_details(city, timeout=timeout)
+    return place.display_name, place.bbox
+
+
+def bbox_for_pois(pois: list[PoiCandidate], padding_m: float = 350.0) -> BoundingBox | None:
+    """Compute a tight bounding box around POIs with a walking margin in meters."""
+    if not pois:
+        return None
+    min_lat = min(p.lat for p in pois)
+    max_lat = max(p.lat for p in pois)
+    min_lon = min(p.lon for p in pois)
+    max_lon = max(p.lon for p in pois)
+    mid_lat = (min_lat + max_lat) / 2.0
+    lat_pad = padding_m / 111_320.0
+    lon_pad = padding_m / (111_320.0 * max(math.cos(math.radians(mid_lat)), 0.01))
+    bbox = BoundingBox(
+        south=max(-90.0, min_lat - lat_pad),
+        west=max(-180.0, min_lon - lon_pad),
+        north=min(90.0, max_lat + lat_pad),
+        east=min(180.0, max_lon + lon_pad),
+    )
+    bbox.validate()
+    return bbox
 
 
 def build_overpass_query(bbox: BoundingBox, density: str = "curated", timeout: int = 60) -> str:
@@ -462,27 +506,39 @@ def main(argv: list[str] | None = None) -> int:
     if args.max_pois is not None and args.max_pois <= 0:
         parser.error("--max-pois must be a positive integer")
 
+    resolved_bbox: BoundingBox | None = None
+    center_coords: tuple[float, float] | None = None
+
     if args.raw_input is not None:
         raw_data = json.loads(args.raw_input.read_text(encoding="utf-8"))
         area_label = str(args.raw_input)
     else:
         if args.city:
             print(f"Resolving city bounding box for {args.city!r}...")
-            area_label, bbox = geocode_city(args.city)
+            place = geocode_city_details(args.city)
+            area_label = place.display_name
+            resolved_bbox = place.bbox
+            center_coords = (place.center_lat, place.center_lon)
         elif args.bbox:
-            bbox = parse_bbox_arg(args.bbox)
-            area_label = f"bbox({bbox.to_overpass_str()})"
+            resolved_bbox = parse_bbox_arg(args.bbox)
+            area_label = f"bbox({resolved_bbox.to_overpass_str()})"
+            center_coords = (
+                (resolved_bbox.south + resolved_bbox.north) / 2.0,
+                (resolved_bbox.west + resolved_bbox.east) / 2.0,
+            )
         else:
             parts = [p.strip() for p in args.center.split(",")]
             if len(parts) != 2:
                 parser.error("--center must be formatted as lat,lon")
             lat, lon = float(parts[0]), float(parts[1])
-            bbox = bbox_from_center(lat, lon, args.radius_km)
+            resolved_bbox = bbox_from_center(lat, lon, args.radius_km)
             area_label = f"center({lat:.4f},{lon:.4f}) r={args.radius_km}km"
+            center_coords = (lat, lon)
 
         print(f"Area: {area_label}")
-        print(f"Bounding box: {bbox.to_overpass_str()} (density={args.density})")
-        query = build_overpass_query(bbox, density=args.density)
+        print(f"Center coordinates: {center_coords[0]:.6f},{center_coords[1]:.6f}")
+        print(f"Query bounding box: {resolved_bbox.to_overpass_str()} (density={args.density})")
+        query = build_overpass_query(resolved_bbox, density=args.density)
         print("Querying Overpass API...")
         raw_data = fetch_overpass(query)
 
@@ -507,8 +563,33 @@ def main(argv: list[str] | None = None) -> int:
         f"(from {len(candidates)} raw candidates) -> {args.output}"
     )
     print(f"Categories: {breakdown}")
+
+    tile_bbox = bbox_for_pois(final_pois) or resolved_bbox
+    if tile_bbox is not None:
+        tile_center_lat = (
+            center_coords[0]
+            if center_coords is not None
+            else (tile_bbox.south + tile_bbox.north) / 2.0
+        )
+        tile_center_lon = (
+            center_coords[1]
+            if center_coords is not None
+            else (tile_bbox.west + tile_bbox.east) / 2.0
+        )
+        mbtiles_out = args.output.with_name(
+            args.output.stem.replace("_pois", "") + ".mbtiles"
+        )
+        print(
+            "\nCoordinates for map tiles:\n"
+            f"  Center (lat,lon):            {tile_center_lat:.6f},{tile_center_lon:.6f}\n"
+            f"  Tile bbox (s,w,n,e):         {tile_bbox.to_overpass_str()}\n"
+            "Render matching dark-OLED tiles:\n"
+            f"  python3 tools/build_mbtiles.py render --bbox {tile_bbox.to_overpass_str()} "
+            f"--format webp -o {mbtiles_out}"
+        )
+
     print(
-        "Push to Pixel Watch 3:\n"
+        "Push POIs to Pixel Watch 3:\n"
         f"  adb push {args.output} /sdcard/Android/data/{args.package_id}/files/maps/pois.json"
     )
     return 0

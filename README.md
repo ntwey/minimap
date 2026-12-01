@@ -24,21 +24,22 @@ Explore any city on foot with an offline street map hidden behind a persistent *
 
 ## Quick Start
 
-1. **Generate a city pack on your PC:**
+1. **Generate a complete city pack (POIs + dark-OLED map tiles) in one command:**
    ```bash
-   python3 tools/fetch_pois.py --city "Zurich" -o city_packs/zurich_pois.json
-   python3 tools/build_mbtiles.py render --center 47.3769,8.5417 --radius-km 2.5 --format webp -o city_packs/zurich.mbtiles
+   pip install pillow
+   python3 tools/pack_city.py "Bern"
+   # Optional: add --push to automatically send both files to your Pixel Watch 3!
    ```
 2. **Build & install the Wear OS app on your Pixel Watch 3** (open the repo root in Android Studio, or via Wireless ADB):
    ```bash
    ./gradlew assembleDebug
    adb install -r app/build/outputs/apk/debug/app-debug.apk
    ```
-3. **Push your offline city pack to the watch:**
+3. **Push your offline city pack to the watch** (or use `--push` in step 1):
    ```bash
    adb shell mkdir -p /sdcard/Android/data/com.ntwey.minimap/files/maps
-   adb push city_packs/zurich.mbtiles /sdcard/Android/data/com.ntwey.minimap/files/maps/
-   adb push city_packs/zurich_pois.json /sdcard/Android/data/com.ntwey.minimap/files/maps/
+   adb push city_packs/bern.mbtiles /sdcard/Android/data/com.ntwey.minimap/files/maps/
+   adb push city_packs/bern_pois.json /sdcard/Android/data/com.ntwey.minimap/files/maps/
    ```
    *(Tip: Tap **SIM** at the bottom of the watch screen to test fog-of-war clearing and `?` discovery indoors!)*
 
