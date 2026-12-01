@@ -3,8 +3,10 @@ package com.ntwey.minimap.ui
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,8 +39,10 @@ private val PillBg = Color(0xB80A0D10)
 private val GoldAccent = Color(0xFFE8B949)
 private val CyanAccent = Color(0xFF38BDF8)
 private val LiveGreen = Color(0xFF4ADE80)
+private val DangerRed = Color(0xFFEF4444)
 private val MutedSlate = Color(0xFF94A3B8)
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MinimapScreen(
     state: MinimapUiState,
@@ -43,6 +51,7 @@ fun MinimapScreen(
     hasLocationPermission: Boolean,
     onRequestPermission: () -> Unit,
     onToggleTracking: () -> Unit,
+    onResetProgress: () -> Unit,
     onPoiTap: (String) -> Unit,
     onTogglePinNearest: () -> Unit,
     onToggleHeadingUp: () -> Unit,
@@ -52,6 +61,8 @@ fun MinimapScreen(
         AmbientMinimapView(state = state)
         return
     }
+
+    var showResetConfirm by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -65,6 +76,7 @@ fun MinimapScreen(
         )
 
         // Top discovery progress & live zoom pill (+ GPS mode toggle & active walking target readout)
+        // Long-press the progress pill to open the Reset Progress confirmation dialog.
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -76,6 +88,10 @@ fun MinimapScreen(
                 modifier = Modifier
                     .clip(RoundedCornerShape(12.dp))
                     .background(PillBg)
+                    .combinedClickable(
+                        onClick = {},
+                        onLongClick = { showResetConfirm = true },
+                    )
                     .padding(horizontal = 10.dp, vertical = 3.dp),
             ) {
                 Text(
@@ -245,6 +261,48 @@ fun MinimapScreen(
                         fontSize = 11.sp,
                         modifier = Modifier.clickable(onClick = onToggleSimWalk),
                     )
+                }
+            }
+        }
+
+        // Confirmation overlay for resetting all fog-of-war & '?' discovery progress
+        if (showResetConfirm) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xE0000000))
+                    .clickable { showResetConfirm = false },
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                ) {
+                    Text(
+                        text = "Reset fog & all discoveries?",
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CompactPill(
+                            label = "Cancel",
+                            highlighted = false,
+                            highlightColor = MutedSlate,
+                            onClick = { showResetConfirm = false },
+                        )
+                        CompactPill(
+                            label = "Reset",
+                            highlighted = true,
+                            highlightColor = DangerRed,
+                            onClick = {
+                                showResetConfirm = false
+                                onResetProgress()
+                            },
+                        )
+                    }
                 }
             }
         }

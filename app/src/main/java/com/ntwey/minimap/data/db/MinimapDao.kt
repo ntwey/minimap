@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -34,10 +35,54 @@ interface MinimapDao {
     @Query("SELECT COUNT(*) FROM visited_cells")
     fun observeVisitedCellCount(): Flow<Int>
 
+    @Query("DELETE FROM visited_cells")
+    suspend fun clearVisitedCells()
+
     // --- Sightseeing '?' POIs ---
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertPoisIfMissing(pois: List<PoiEntity>)
+
+    @Query(
+        """
+        UPDATE pois
+        SET name = :name,
+            category = :category,
+            lat = :lat,
+            lon = :lon,
+            hint = :hint,
+            citySlug = :citySlug
+        WHERE id = :id
+        """
+    )
+    suspend fun updatePoiMetadata(
+        id: String,
+        name: String,
+        category: String,
+        lat: Double,
+        lon: Double,
+        hint: String,
+        citySlug: String,
+    )
+
+    @Transaction
+    suspend fun upsertPoisPreservingDiscovery(pois: List<PoiEntity>) {
+        insertPoisIfMissing(pois)
+        for (poi in pois) {
+            updatePoiMetadata(
+                id = poi.id,
+                name = poi.name,
+                category = poi.category,
+                lat = poi.lat,
+                lon = poi.lon,
+                hint = poi.hint,
+                citySlug = poi.citySlug,
+            )
+        }
+    }
+
+    @Query("DELETE FROM pois WHERE id LIKE 'demo_%'")
+    suspend fun deleteDemoPois()
 
     @Query("SELECT * FROM pois")
     fun observeAllPois(): Flow<List<PoiEntity>>
@@ -50,4 +95,13 @@ interface MinimapDao {
 
     @Query("UPDATE pois SET discovered = 1, discoveredAt = :timestamp WHERE id = :poiId")
     suspend fun markPoiDiscovered(poiId: String, timestamp: Long)
+
+    @Query("UPDATE pois SET discovered = 0, discoveredAt = NULL")
+    suspend fun resetPoiDiscoveries()
+
+    @Transaction
+    suspend fun resetProgress() {
+        clearVisitedCells()
+        resetPoiDiscoveries()
+    }
 }
