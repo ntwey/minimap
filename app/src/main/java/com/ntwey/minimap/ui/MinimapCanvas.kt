@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -23,16 +25,17 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import com.ntwey.minimap.data.db.VisitedCellEntity
 import com.ntwey.minimap.data.routing.WalkRoute
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.data.tiles.MercatorMath
@@ -61,8 +64,9 @@ private const val POI_TAP_RADIUS_PX = 44f
 /**
  * Circular OLED Witcher-style minimap renderer:
  * 1. Base `#000000` (true black -> OLED pixels off in unvisited fog).
- * 2. Offscreen masked layer: soft radial fog-of-war clearings combined with `SrcIn`/`SrcAtop`
- *    so offline `.mbtiles` only appear inside explored areas.
+ * 2. Skippable offscreen masked layer rotated purely on the GPU via `graphicsLayer`:
+ *    soft radial fog-of-war clearings combined with `SrcIn`/`SrcAtop` so offline `.mbtiles`
+ *    (decoded asynchronously off the UI thread) only appear inside explored areas.
  * 3. Unmasked HUD overlay: Witcher dotted street breadcrumb route toward the interested `?`,
  *    next-street guidance chevron, gold `?` markers (tap any `?` to mark interested),
  *    off-screen rim chevrons, bezel ring & player arrow.
@@ -108,6 +112,7 @@ fun MinimapCanvas(
 
     val mapRotationDeg = if (state.headingUp) -state.azimuthDegrees else 0f
     val arrowRotationDeg = if (state.headingUp) 0f else state.azimuthDegrees
+    val latestMapRotationDeg by rememberUpdatedState(mapRotationDeg)
 
     Box(
         modifier = modifier
@@ -148,53 +153,15 @@ fun MinimapCanvas(
                 }
             },
     ) {
-        // Pass 1: Offscreen fog-masked map layer (unvisited pixels stay transparent -> pure OLED black)
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen),
-        ) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            val zoomD = state.zoom.toDouble()
-            val playerWorld = MercatorMath.latLonToWorldPixel(state.lat, state.lon, zoomD)
-            val mpp = MercatorMath.metersPerPixel(state.lat, zoomD)
-            val revealRadiusPx = (FogConfig.REVEAL_RADIUS_METERS / mpp)
-                .toFloat()
-                .coerceIn(2f, size.minDimension * 1.5f)
-
-            rotate(degrees = mapRotationDeg, pivot = center) {
-                // Step A: Build feathered fog-clearing alpha mask (current position + all visited cells)
-                drawRevealCircle(center, revealRadiusPx)
-                for (cell in state.visibleFogCells) {
-                    val world = MercatorMath.fogCellToWorldPixel(cell.gx, cell.gy, zoomD)
-                    val sx = center.x + (world.x - playerWorld.x).toFloat()
-                    val sy = center.y + (world.y - playerWorld.y).toFloat()
-                    if (sx >= -revealRadiusPx && sx <= size.width + revealRadiusPx &&
-                        sy >= -revealRadiusPx && sy <= size.height + revealRadiusPx
-                    ) {
-                        drawRevealCircle(Offset(sx, sy), revealRadiusPx)
-                    }
-                }
-
-                // Step B: Fill revealed area with dark land base using SrcIn (preserves soft fog alpha)
-                drawRect(color = FallbackLand, blendMode = BlendMode.SrcIn)
-
-                // Step C: Composite offline .mbtiles (or blueprint fallback grid if missing/out of bounds)
-                val drawnTiles = if (tileReader != null) {
-                    drawOfflineTiles(
-                        reader = tileReader,
-                        zoom = zoomD,
-                        playerWorld = playerWorld,
-                        center = center,
-                    )
-                } else {
-                    0
-                }
-                if (drawnTiles == 0) {
-                    drawFallbackGrid(playerWorld = playerWorld, center = center)
-                }
-            }
-        }
+        // Pass 1: Offscreen fog-masked map layer — skips recomposition & redraw on compass-only ticks!
+        FogMaskedMapLayer(
+            lat = state.lat,
+            lon = state.lon,
+            zoom = state.zoom,
+            visibleFogCells = state.visibleFogCells,
+            tileReader = tileReader,
+            rotationZProvider = { latestMapRotationDeg },
+        )
 
         // Pass 2: Unmasked Witcher HUD overlay (always visible through fog of war)
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -376,29 +343,118 @@ private fun DrawScope.drawNextStepPointer(center: Offset) {
     drawPath(pointer, color = GuidanceCyan)
 }
 
-private fun DrawScope.drawRevealCircle(center: Offset, radiusPx: Float) {
-    drawCircle(
-        brush = Brush.radialGradient(
-            colorStops = arrayOf(
-                0.0f to Color.White,
-                0.68f to Color.White,
-                1.0f to Color.Transparent,
-            ),
-            center = center,
-            radius = radiusPx,
-        ),
-        radius = radiusPx,
-        center = center,
-        blendMode = BlendMode.SrcOver,
-    )
+private class BrushCache {
+    var radiusPx: Int = -1
+    var brush: Brush? = null
 }
 
-private fun DrawScope.drawOfflineTiles(
+@Composable
+private fun FogMaskedMapLayer(
+    lat: Double,
+    lon: Double,
+    zoom: Float,
+    visibleFogCells: List<VisitedCellEntity>,
+    tileReader: MBTilesReader?,
+    rotationZProvider: () -> Float,
+) {
+    var tileVersion by remember(tileReader) { mutableIntStateOf(0) }
+    val onTileLoaded: () -> Unit = remember(tileReader) { { tileVersion += 1 } }
+
+    // Cache a single centered radial gradient shader keyed by integer radius to avoid per-cell GC churn
+    val brushCache = remember { BrushCache() }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                compositingStrategy = CompositingStrategy.Offscreen
+                rotationZ = rotationZProvider()
+            },
+    ) {
+        // Subscribe this Draw pass to async tile decode completions
+        @Suppress("UNUSED_VARIABLE")
+        val triggerRedraw = tileVersion
+
+        val center = Offset(size.width / 2f, size.height / 2f)
+        val zoomD = zoom.toDouble()
+        val playerWorld = MercatorMath.latLonToWorldPixel(lat, lon, zoomD)
+        val mpp = MercatorMath.metersPerPixel(lat, zoomD)
+        val revealRadiusPx = (FogConfig.REVEAL_RADIUS_METERS / mpp)
+            .toFloat()
+            .coerceIn(2f, size.minDimension * 1.5f)
+
+        val radiusKey = revealRadiusPx.roundToInt().coerceAtLeast(2)
+        val revealBrush = if (brushCache.radiusPx == radiusKey && brushCache.brush != null) {
+            brushCache.brush!!
+        } else {
+            Brush.radialGradient(
+                colorStops = arrayOf(
+                    0.0f to Color.White,
+                    0.68f to Color.White,
+                    1.0f to Color.Transparent,
+                ),
+                center = Offset.Zero,
+                radius = revealRadiusPx,
+            ).also {
+                brushCache.radiusPx = radiusKey
+                brushCache.brush = it
+            }
+        }
+
+        // Step A: Build feathered fog-clearing alpha mask (current position + all visited cells)
+        drawRevealCircle(center, revealRadiusPx, revealBrush)
+        for (cell in visibleFogCells) {
+            val world = MercatorMath.fogCellToWorldPixel(cell.gx, cell.gy, zoomD)
+            val sx = center.x + (world.x - playerWorld.x).toFloat()
+            val sy = center.y + (world.y - playerWorld.y).toFloat()
+            if (sx >= -revealRadiusPx && sx <= size.width + revealRadiusPx &&
+                sy >= -revealRadiusPx && sy <= size.height + revealRadiusPx
+            ) {
+                drawRevealCircle(Offset(sx, sy), revealRadiusPx, revealBrush)
+            }
+        }
+
+        // Step B: Fill revealed area with dark land base using SrcIn (preserves soft fog alpha)
+        drawRect(color = FallbackLand, blendMode = BlendMode.SrcIn)
+
+        // Step C: Composite cached offline .mbtiles (non-blocking) or blueprint grid when out of bounds
+        val tileResult = if (tileReader != null) {
+            drawOfflineTilesAsync(
+                reader = tileReader,
+                zoom = zoomD,
+                playerWorld = playerWorld,
+                center = center,
+                onTileLoaded = onTileLoaded,
+            )
+        } else {
+            TileDrawResult(drawn = 0, pending = 0)
+        }
+        if (tileResult.drawn == 0 && tileResult.pending == 0) {
+            drawFallbackGrid(playerWorld = playerWorld, center = center)
+        }
+    }
+}
+
+private data class TileDrawResult(val drawn: Int, val pending: Int)
+
+private fun DrawScope.drawRevealCircle(center: Offset, radiusPx: Float, brush: Brush) {
+    translate(left = center.x, top = center.y) {
+        drawCircle(
+            brush = brush,
+            radius = radiusPx,
+            center = Offset.Zero,
+            blendMode = BlendMode.SrcOver,
+        )
+    }
+}
+
+private fun DrawScope.drawOfflineTilesAsync(
     reader: MBTilesReader,
     zoom: Double,
     playerWorld: MercatorMath.WorldPixel,
     center: Offset,
-): Int {
+    onTileLoaded: () -> Unit,
+): TileDrawResult {
     val tileZoom = floor(zoom).toInt().coerceIn(reader.metadata.minZoom, reader.metadata.maxZoom)
     val scaleFactor = 2.0.pow(zoom - tileZoom)
     val scaledTilePx = MercatorMath.TILE_SIZE * scaleFactor
@@ -412,16 +468,17 @@ private fun DrawScope.drawOfflineTiles(
 
     val drawSize = ceil(scaledTilePx).toInt() + 1
     var drawnCount = 0
+    var pendingCount = 0
 
     for (tx in minTileX..maxTileX) {
         for (ty in minTileY..maxTileY) {
             val left = (center.x + tx * scaledTilePx - playerWorld.x).roundToInt()
             val top = (center.y + ty * scaledTilePx - playerWorld.y).roundToInt()
 
-            val bitmap = reader.getTile(tileZoom, tx, ty)
-            if (bitmap != null) {
+            val cached = reader.getCachedTile(tileZoom, tx, ty)
+            if (cached != null) {
                 drawImage(
-                    image = bitmap.asImageBitmap(),
+                    image = cached,
                     dstOffset = IntOffset(left, top),
                     dstSize = IntSize(drawSize, drawSize),
                     blendMode = BlendMode.SrcAtop,
@@ -431,17 +488,24 @@ private fun DrawScope.drawOfflineTiles(
                 continue
             }
 
-            // Fallback: crop the matching quadrant from a parent zoom tile if present
+            if (!reader.isKnownMissing(tileZoom, tx, ty)) {
+                reader.requestTileAsync(tileZoom, tx, ty, onTileLoaded)
+                pendingCount++
+            }
+
+            // While target tile decodes (or if missing at this zoom), paint cached parent quadrant
             if (tileZoom > reader.metadata.minZoom) {
                 val parentZ = tileZoom - 1
-                val parentBitmap = reader.getTile(parentZ, tx shr 1, ty shr 1)
-                if (parentBitmap != null) {
-                    val halfW = parentBitmap.width / 2
-                    val halfH = parentBitmap.height / 2
+                val parentX = tx shr 1
+                val parentY = ty shr 1
+                val parentImg = reader.getCachedTile(parentZ, parentX, parentY)
+                if (parentImg != null) {
+                    val halfW = parentImg.width / 2
+                    val halfH = parentImg.height / 2
                     val srcX = (tx and 1) * halfW
                     val srcY = (ty and 1) * halfH
                     drawImage(
-                        image = parentBitmap.asImageBitmap(),
+                        image = parentImg,
                         srcOffset = IntOffset(srcX, srcY),
                         srcSize = IntSize(halfW, halfH),
                         dstOffset = IntOffset(left, top),
@@ -450,11 +514,14 @@ private fun DrawScope.drawOfflineTiles(
                         filterQuality = FilterQuality.Low,
                     )
                     drawnCount++
+                } else if (reader.isKnownMissing(tileZoom, tx, ty) && !reader.isKnownMissing(parentZ, parentX, parentY)) {
+                    reader.requestTileAsync(parentZ, parentX, parentY, onTileLoaded)
+                    pendingCount++
                 }
             }
         }
     }
-    return drawnCount
+    return TileDrawResult(drawn = drawnCount, pending = pendingCount)
 }
 
 private fun DrawScope.drawFallbackGrid(

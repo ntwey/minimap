@@ -39,6 +39,7 @@ data class MinimapUiState(
     val minZoom: Float = 12.5f,
     val maxZoom: Float = 19.5f,
     val azimuthDegrees: Float = 0f,
+    val compassNeedsCalibration: Boolean = false,
     val headingUp: Boolean = false,
     val hasGpsFix: Boolean = false,
     val trackingMode: TrackingMode = TrackingMode.OFF,
@@ -92,8 +93,15 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     @Volatile
     private var dbPois: List<PoiEntity> = emptyList()
 
+    @Volatile
+    private var activeCitySlug: String? = null
+
+    @Volatile
+    private var activeBounds: MBTilesReader.Bounds? = null
+
     private var packInitialLat: Double = CityPackLoader.DEFAULT_LAT
     private var packInitialLon: Double = CityPackLoader.DEFAULT_LON
+    private var hasLoadedInitialPack: Boolean = false
 
     private var lastPackSignature: String? = null
     private var simWalkJob: Job? = null
@@ -114,7 +122,8 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             val sig = computePackSignature()
             if (sig != lastPackSignature) {
-                loadCityPack()
+                val fix = TrackingStateBus.latestFix.value
+                loadCityPack(preferredLat = fix?.lat, preferredLon = fix?.lon)
             }
         }
     }
@@ -124,14 +133,23 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         return files.joinToString("|") { "${it.name}:${it.length()}:${it.lastModified()}" }
     }
 
-    private fun loadCityPack() {
+    private fun loadCityPack(
+        preferredLat: Double? = null,
+        preferredLon: Double? = null,
+    ) {
         viewModelScope.launch {
             lastPackSignature = computePackSignature()
-            val pack = cityPackLoader.loadCityPack()
+            val pack = cityPackLoader.loadCityPack(
+                preferredLat = preferredLat,
+                preferredLon = preferredLon,
+            )
             val previousReader = _tileReader.value
             _tileReader.value = pack.reader
             previousReader?.close()
             walkGraph = pack.walkGraph
+            lastRoutedPoiId = null
+            activeCitySlug = pack.activeCitySlug
+            activeBounds = pack.activeBounds
             packInitialLat = pack.initialLat
             packInitialLon = pack.initialLon
 
@@ -139,13 +157,19 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             val readerMax = (pack.reader?.metadata?.maxZoom ?: 17).toFloat()
             val minZ = minOf(readerMin, 12.5f)
             val maxZ = maxOf(readerMax + 2.5f, 19.5f)
-            val startZoom = MinimapUiState.DEFAULT_WALKING_ZOOM.coerceIn(minZ, maxZ)
+            val isFirstLoad = !hasLoadedInitialPack
+            hasLoadedInitialPack = true
 
             _uiState.update { state ->
+                val targetZoom = if (isFirstLoad) {
+                    MinimapUiState.DEFAULT_WALKING_ZOOM.coerceIn(minZ, maxZ)
+                } else {
+                    state.zoom.coerceIn(minZ, maxZ)
+                }
                 state.copy(
                     lat = if (state.hasGpsFix || state.isSimWalking) state.lat else pack.initialLat,
                     lon = if (state.hasGpsFix || state.isSimWalking) state.lon else pack.initialLon,
-                    zoom = startZoom,
+                    zoom = targetZoom,
                     minZoom = minZ,
                     maxZoom = maxZ,
                     hasOfflineTiles = pack.reader != null,
@@ -153,6 +177,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                     cityName = pack.reader?.metadata?.name ?: "Demo Area",
                 )
             }
+            publishPoisWithSimOverlay(dbPois)
             refreshVisibleFogCells()
             recomputeActiveRoute()
         }
@@ -181,12 +206,18 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             TrackingStateBus.latestFix.collect { fix ->
                 if (fix != null && !_uiState.value.isSimWalking) {
+                    val hadFix = _uiState.value.hasGpsFix
                     _uiState.update {
                         it.copy(
                             lat = fix.lat,
                             lon = fix.lon,
                             hasGpsFix = true,
                         )
+                    }
+                    // If user is outside the currently loaded city pack, see if another pack matches
+                    val bounds = activeBounds
+                    if ((!hadFix || bounds != null) && (bounds == null || !bounds.contains(fix.lat, fix.lon))) {
+                        maybeSwitchCityPackForLocation(fix.lat, fix.lon)
                     }
                     refreshVisibleFogCells()
                     recomputeActiveRoute()
@@ -201,12 +232,55 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private var lastPackCheckLat: Double? = null
+    private var lastPackCheckLon: Double? = null
+
+    private fun maybeSwitchCityPackForLocation(lat: Double, lon: Double) {
+        val prevLat = lastPackCheckLat
+        val prevLon = lastPackCheckLon
+        if (prevLat != null && prevLon != null &&
+            MercatorMath.haversineMeters(prevLat, prevLon, lat, lon) < 500.0
+        ) {
+            return
+        }
+        lastPackCheckLat = lat
+        lastPackCheckLon = lon
+        viewModelScope.launch(Dispatchers.IO) {
+            val mbtilesCount = cityPackLoader.mapsDirectory().listFiles { f ->
+                f.isFile && f.extension.equals("mbtiles", ignoreCase = true)
+            }?.size ?: 0
+            if (mbtilesCount > 1) {
+                loadCityPack(preferredLat = lat, preferredLon = lon)
+            }
+        }
+    }
+
+    private fun filterPoisForActiveCity(allPois: List<PoiEntity>): List<PoiEntity> {
+        val slug = activeCitySlug
+        val bounds = activeBounds
+        if (slug == null && bounds == null) return allPois
+
+        val filtered = allPois.filter { poi ->
+            when {
+                slug != null && poi.citySlug == slug -> true
+                poi.citySlug.isEmpty() -> bounds == null || bounds.contains(poi.lat, poi.lon)
+                else -> false
+            }
+        }
+        return if (filtered.isNotEmpty() || allPois.any { it.citySlug != CityPackLoader.DEMO_CITY_SLUG }) {
+            filtered
+        } else {
+            allPois
+        }
+    }
+
     private fun publishPoisWithSimOverlay(basePois: List<PoiEntity>) {
+        val cityPois = filterPoisForActiveCity(basePois)
         val simDiscovered = simFogStore?.discoveredPoiIds
         val effectivePois = if (simDiscovered.isNullOrEmpty()) {
-            basePois
+            cityPois
         } else {
-            basePois.map { poi ->
+            cityPois.map { poi ->
                 val simTs = simDiscovered[poi.id]
                 if (simTs != null && !poi.discovered) {
                     poi.copy(discovered = true, discoveredAt = simTs)
@@ -229,8 +303,35 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /** Wipe all saved fog-of-war cells and reset every '?' landmark back to undiscovered. */
+    fun resetProgress() {
+        simWalkJob?.cancel()
+        simWalkJob = null
+        simFogStore = null
+        viewModelScope.launch(Dispatchers.IO) {
+            dao.resetProgress()
+            TrackingStateBus.emitProgressReset()
+            _uiState.update { state ->
+                state.copy(
+                    isSimWalking = false,
+                    visibleFogCells = emptyList(),
+                    activeDiscovery = null,
+                    interestedPoiId = null,
+                    activeRoute = null,
+                    nextStepBearingDegrees = null,
+                )
+            }
+            refreshVisibleFogCells()
+        }
+        triggerShortTickHaptic()
+    }
+
     fun updateAzimuth(degrees: Float) {
         _uiState.update { it.copy(azimuthDegrees = degrees) }
+    }
+
+    fun updateCompassCalibration(needsCalibration: Boolean) {
+        _uiState.update { it.copy(compassNeedsCalibration = needsCalibration) }
     }
 
     fun adjustZoom(delta: Float) {
@@ -291,17 +392,54 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         recomputeActiveRoute()
     }
 
-    private fun recomputeActiveRoute() {
+    private var lastRoutedPoiId: String? = null
+    private var lastRoutedLat: Double = Double.NaN
+    private var lastRoutedLon: Double = Double.NaN
+
+    private fun recomputeActiveRoute(forceFull: Boolean = false) {
         val state = _uiState.value
         val target = state.interestedPoi ?: return
         val start = LatLon(state.lat, state.lon)
         val goal = LatLon(target.lat, target.lon)
-        val graphSnapshot = walkGraph
 
+        // Reuse the existing street route (just advancing the start & bearing) while on-route
+        val existing = state.activeRoute
+        if (!forceFull &&
+            existing != null &&
+            existing.isStreetRouted &&
+            lastRoutedPoiId == target.id &&
+            !lastRoutedLat.isNaN()
+        ) {
+            val movedMeters = MercatorMath.haversineMeters(lastRoutedLat, lastRoutedLon, start.lat, start.lon)
+            val offRouteMeters = WalkRouter.distanceToRouteMeters(start, existing)
+            if (offRouteMeters <= OFF_ROUTE_REROUTE_M && movedMeters <= PERIODIC_REROUTE_M) {
+                val advanced = WalkRouter.advanceRouteFrom(start, existing)
+                val bearing = WalkRouter.nextGuidanceBearing(start, advanced)
+                _uiState.update { current ->
+                    if (current.interestedPoiId != target.id) current
+                    else current.copy(
+                        activeRoute = advanced,
+                        nextStepBearingDegrees = bearing,
+                    )
+                }
+                return
+            }
+        }
+
+        val graphSnapshot = walkGraph
         routeJob?.cancel()
         routeJob = viewModelScope.launch(Dispatchers.Default) {
-            val route = WalkRouter.findRoute(graphSnapshot, start, goal)
+            val route = WalkRouter.findRoute(
+                graph = graphSnapshot,
+                start = start,
+                goal = goal,
+                isCancelled = { !isActive },
+            )
+            if (!isActive) return@launch
             val bearing = WalkRouter.nextGuidanceBearing(start, route)
+            lastRoutedPoiId = target.id
+            lastRoutedLat = start.lat
+            lastRoutedLon = start.lon
             _uiState.update { current ->
                 if (current.interestedPoiId != target.id) current
                 else current.copy(
@@ -310,6 +448,12 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
+    }
+
+    companion object {
+        private const val OFF_ROUTE_REROUTE_M = 25.0
+        private const val PERIODIC_REROUTE_M = 50.0
+        private const val MAX_RENDERED_FOG_CELLS = 1500
     }
 
     /**
@@ -425,8 +569,42 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                 }
                 merged.toList()
             }
-            _uiState.update { it.copy(visibleFogCells = combined) }
+            val displayCells = coarsenFogCells(combined, state.zoom)
+            _uiState.update { it.copy(visibleFogCells = displayCells) }
         }
+    }
+
+    /**
+     * At wide zoom levels (below Z15.5), adjacent 6.5 m fog cells overlap into the exact same
+     * pixels. Bucketing them into 2x2 or 4x4 clusters keeps Canvas drawing fast and bounded.
+     */
+    private fun coarsenFogCells(
+        cells: List<VisitedCellEntity>,
+        zoom: Float,
+    ): List<VisitedCellEntity> {
+        val shift = when {
+            zoom < 14.0f -> 2 // 4x4 cell clusters (~26 m)
+            zoom < 15.5f -> 1 // 2x2 cell clusters (~13 m)
+            else -> 0
+        }
+        if (shift == 0 && cells.size <= MAX_RENDERED_FOG_CELLS) return cells
+
+        val halfBucket = if (shift > 0) 1 shl (shift - 1) else 0
+        val seen = HashSet<Long>(minOf(cells.size, MAX_RENDERED_FOG_CELLS))
+        val out = ArrayList<VisitedCellEntity>(minOf(cells.size, MAX_RENDERED_FOG_CELLS))
+        for (cell in cells) {
+            val bx = cell.gx shr shift
+            val by = cell.gy shr shift
+            val key = (bx.toLong() shl 32) or (by.toLong() and 0xFFFF_FFFFL)
+            if (seen.add(key)) {
+                out.add(
+                    if (shift == 0) cell
+                    else VisitedCellEntity((bx shl shift) + halfBucket, (by shl shift) + halfBucket)
+                )
+                if (out.size >= MAX_RENDERED_FOG_CELLS) break
+            }
+        }
+        return out
     }
 
     private fun showDiscoveryBanner(poi: PoiEntity) {
