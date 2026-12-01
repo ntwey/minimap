@@ -48,6 +48,8 @@ fun MinimapScreen(
     state: MinimapUiState,
     tileReader: MBTilesReader?,
     isAmbient: Boolean,
+    burnInProtectionRequired: Boolean = false,
+    ambientTick: Int = 0,
     hasLocationPermission: Boolean,
     onRequestPermission: () -> Unit,
     onToggleTracking: () -> Unit,
@@ -58,7 +60,11 @@ fun MinimapScreen(
     onToggleSimWalk: () -> Unit,
 ) {
     if (isAmbient) {
-        AmbientMinimapView(state = state)
+        AmbientMinimapView(
+            state = state,
+            burnInProtectionRequired = burnInProtectionRequired,
+            ambientTick = ambientTick,
+        )
         return
     }
 
