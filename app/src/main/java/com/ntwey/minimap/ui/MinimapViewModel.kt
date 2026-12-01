@@ -145,6 +145,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             _tileReader.value = pack.reader
             previousReader?.close()
             walkGraph = pack.walkGraph
+            lastRoutedPoiId = null
             activeCitySlug = pack.activeCitySlug
             activeBounds = pack.activeBounds
             packInitialLat = pack.initialLat
@@ -379,17 +380,54 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         recomputeActiveRoute()
     }
 
-    private fun recomputeActiveRoute() {
+    private var lastRoutedPoiId: String? = null
+    private var lastRoutedLat: Double = Double.NaN
+    private var lastRoutedLon: Double = Double.NaN
+
+    private fun recomputeActiveRoute(forceFull: Boolean = false) {
         val state = _uiState.value
         val target = state.interestedPoi ?: return
         val start = LatLon(state.lat, state.lon)
         val goal = LatLon(target.lat, target.lon)
-        val graphSnapshot = walkGraph
 
+        // Reuse the existing street route (just advancing the start & bearing) while on-route
+        val existing = state.activeRoute
+        if (!forceFull &&
+            existing != null &&
+            existing.isStreetRouted &&
+            lastRoutedPoiId == target.id &&
+            !lastRoutedLat.isNaN()
+        ) {
+            val movedMeters = MercatorMath.haversineMeters(lastRoutedLat, lastRoutedLon, start.lat, start.lon)
+            val offRouteMeters = WalkRouter.distanceToRouteMeters(start, existing)
+            if (offRouteMeters <= OFF_ROUTE_REROUTE_M && movedMeters <= PERIODIC_REROUTE_M) {
+                val advanced = WalkRouter.advanceRouteFrom(start, existing)
+                val bearing = WalkRouter.nextGuidanceBearing(start, advanced)
+                _uiState.update { current ->
+                    if (current.interestedPoiId != target.id) current
+                    else current.copy(
+                        activeRoute = advanced,
+                        nextStepBearingDegrees = bearing,
+                    )
+                }
+                return
+            }
+        }
+
+        val graphSnapshot = walkGraph
         routeJob?.cancel()
         routeJob = viewModelScope.launch(Dispatchers.Default) {
-            val route = WalkRouter.findRoute(graphSnapshot, start, goal)
+            val route = WalkRouter.findRoute(
+                graph = graphSnapshot,
+                start = start,
+                goal = goal,
+                isCancelled = { !isActive },
+            )
+            if (!isActive) return@launch
             val bearing = WalkRouter.nextGuidanceBearing(start, route)
+            lastRoutedPoiId = target.id
+            lastRoutedLat = start.lat
+            lastRoutedLon = start.lon
             _uiState.update { current ->
                 if (current.interestedPoiId != target.id) current
                 else current.copy(
@@ -398,6 +436,11 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
         }
+    }
+
+    companion object {
+        private const val OFF_ROUTE_REROUTE_M = 25.0
+        private const val PERIODIC_REROUTE_M = 50.0
     }
 
     /**

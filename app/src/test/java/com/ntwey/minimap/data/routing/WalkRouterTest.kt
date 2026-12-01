@@ -44,6 +44,83 @@ class WalkRouterTest {
     }
 
     @Test
+    fun snapsToMidEdgeWithoutPointingBackwardsOnLongBlock() {
+        // Long 152 m East-West street: node 0 (west) --152m--> node 1 (east) --111m--> node 2 (north)
+        // Walker is only 35 m east of node 0 (closer to node 0 behind them than node 1 ahead!).
+        // Old node-snapping pointed WEST (270°); edge-snapping MUST point forward EAST (90°).
+        val json = """
+            {
+              "nodes": [
+                [46.9480, 7.4470],
+                [46.9480, 7.4490],
+                [46.9490, 7.4490]
+              ],
+              "edges": [
+                [0, 1, 152],
+                [1, 2, 111]
+              ]
+            }
+        """.trimIndent()
+
+        val graph = WalkGraph.fromJson(json)
+        val start = LatLon(46.9480, 7.44745) // ~34 m east of node 0, ~118 m west of node 1
+        val goal = LatLon(46.9490, 7.4490)
+
+        val route = WalkRouter.findRoute(graph, start, goal)
+        assertTrue(route.isStreetRouted)
+        // Remaining distance should be ~118 + 111 = 229 m (NOT 34 + 152 + 111 = 297 m!)
+        assertEquals(229.0, route.totalDistanceMeters, 8.0)
+
+        val bearing = WalkRouter.nextGuidanceBearing(start, route)
+        assertEquals(90f, bearing, 3f)
+    }
+
+    @Test
+    fun handlesSameEdgeStartAndGoalDirectly() {
+        val json = """
+            {
+              "nodes": [
+                [46.9480, 7.4470],
+                [46.9480, 7.4490]
+              ],
+              "edges": [
+                [0, 1, 152]
+              ]
+            }
+        """.trimIndent()
+
+        val graph = WalkGraph.fromJson(json)
+        val start = LatLon(46.9480, 7.4474)
+        val goal = LatLon(46.9480, 7.4484) // ~76 m east along the same street
+
+        val route = WalkRouter.findRoute(graph, start, goal)
+        assertTrue(route.isStreetRouted)
+        assertEquals(76.0, route.totalDistanceMeters, 4.0)
+        assertEquals(90f, WalkRouter.nextGuidanceBearing(start, route), 2f)
+    }
+
+    @Test
+    fun parsesScientificNotationCoordinatesNearZero() {
+        val json = """
+            {
+              "nodes": [
+                [1.5e-05, -2.5e-05],
+                [1.5e-05, 1.0e-03]
+              ],
+              "edges": [
+                [0, 1, 114]
+              ]
+            }
+        """.trimIndent()
+
+        val graph = WalkGraph.fromJson(json)
+        assertEquals(2, graph.nodeCount)
+        assertEquals(0.000015, graph.nodeLats[0], 1e-9)
+        assertEquals(-0.000025, graph.nodeLons[0], 1e-9)
+        assertEquals(0.001, graph.nodeLons[1], 1e-9)
+    }
+
+    @Test
     fun fallsBackToDirectLineWhenGraphIsMissing() {
         val start = LatLon(46.9480, 7.4470)
         val goal = LatLon(46.9490, 7.4470)
@@ -53,5 +130,30 @@ class WalkRouterTest {
         assertEquals(2, route.points.size)
         assertTrue(route.totalDistanceMeters in 105.0..118.0)
         assertEquals(0f, WalkRouter.nextGuidanceBearing(start, route), 1f)
+    }
+
+    @Test
+    fun stopsImmediatelyWhenCancelled() {
+        val json = """
+            {
+              "nodes": [
+                [46.9480, 7.4470],
+                [46.9480, 7.4490],
+                [46.9490, 7.4490]
+              ],
+              "edges": [
+                [0, 1, 152],
+                [1, 2, 111]
+              ]
+            }
+        """.trimIndent()
+        val graph = WalkGraph.fromJson(json)
+        val route = WalkRouter.findRoute(
+            graph = graph,
+            start = LatLon(46.9480, 7.4470),
+            goal = LatLon(46.9490, 7.4490),
+            isCancelled = { true },
+        )
+        assertFalse(route.isStreetRouted)
     }
 }
