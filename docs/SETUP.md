@@ -93,22 +93,31 @@ Because the Pixel Watch 3 pogo-pin charger carries power only (no USB data), dep
 
 Each city needs two files: `city.mbtiles` (offline dark-OLED map tiles) and `pois.json` (curated `?` sightseeing spots).
 
-### A. Sightseeing `?` Spots (`pois.json`) via Overpass API
+### A. Sightseeing `?` Spots (`pois.json`) via `tools/fetch_pois.py`
 
-Run a one-time query on [overpass-turbo.eu](https://overpass-turbo.eu) centered on your target city:
+Use the included zero-dependency Python 3 script (`tools/fetch_pois.py`) to fetch, rank, deduplicate, and format sightseeing landmarks for any city:
 
-```overpassql
-[out:json][timeout:60];
-(
-  nwr["tourism"~"^(attraction|viewpoint|museum|artwork)$"]["name"]["wikidata"]({{bbox}});
-  nwr["historic"~"^(monument|castle|ruins|city_gate|memorial)$"]["name"]["wikidata"]({{bbox}});
-);
-out center tags;
+```bash
+# By city name (uses OpenStreetMap Nominatim + Overpass)
+python3 tools/fetch_pois.py --city "Zurich" -o city_packs/zurich_pois.json
+
+# Or around a walking center point with a 3.5 km radius
+python3 tools/fetch_pois.py --center 50.0875,14.4213 --radius-km 3.5 --density balanced --lang en -o city_packs/prague_pois.json
+
+# Or with an explicit bounding box (south,west,north,east) and POI cap
+python3 tools/fetch_pois.py --bbox 47.34,8.48,47.41,8.58 --max-pois 80 -o city_packs/zurich_pois.json
 ```
 
-> **Tip:** The `["wikidata"]` filter removes minor plaques and keeps genuinely notable landmarks. Remove it if you want denser local `?` spots.
+**Density modes (`--density`):**
+* `curated` *(default)*: Requires `wikidata`/`wikipedia` tags—best for major landmarks without clutter.
+* `balanced`: Includes notable landmarks plus all named viewpoints, museums, castles, monuments, and attractions.
+* `all`: Includes every named matching tourism/historic feature (handy for smaller towns).
 
-Convert the Overpass JSON response into a flat array (`id`, `name`, `category`, `lat`, `lon`, `hint`) saved as `pois.json` (using `element.center.lat`/`lon` for ways and relations).
+If you prefer exporting JSON manually from [overpass-turbo.eu](https://overpass-turbo.eu), you can still format and deduplicate it offline with `--raw-input`:
+
+```bash
+python3 tools/fetch_pois.py --raw-input export.json -o city_packs/pois.json
+```
 
 ### B. Offline Dark-OLED Map Tiles (`city.mbtiles`)
 
