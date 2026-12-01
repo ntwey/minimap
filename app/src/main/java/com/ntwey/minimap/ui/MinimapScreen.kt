@@ -33,6 +33,7 @@ import androidx.wear.compose.material.ButtonDefaults
 import androidx.wear.compose.material.Text
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.location.TrackingMode
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private val PillBg = Color(0xB80A0D10)
@@ -51,7 +52,10 @@ fun MinimapScreen(
     burnInProtectionRequired: Boolean = false,
     ambientTick: Int = 0,
     hasLocationPermission: Boolean,
+    hasApproximateOnly: Boolean = false,
+    permissionPermanentlyDenied: Boolean = false,
     onRequestPermission: () -> Unit,
+    onOpenAppSettings: () -> Unit = {},
     onToggleTracking: () -> Unit,
     onResetProgress: () -> Unit,
     onPoiTap: (String) -> Unit,
@@ -101,7 +105,13 @@ fun MinimapScreen(
                     .padding(horizontal = 10.dp, vertical = 3.dp),
             ) {
                 Text(
-                    text = "? ${state.discoveredCount}/${state.totalPoiCount} · Z%.1f".format(state.zoom),
+                    text = String.format(
+                        Locale.US,
+                        "? %d/%d · Z%.1f",
+                        state.discoveredCount,
+                        state.totalPoiCount,
+                        state.zoom,
+                    ),
                     color = GoldAccent,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -137,7 +147,11 @@ fun MinimapScreen(
 
                 state.activeRoute?.let { route ->
                     val meters = route.totalDistanceMeters.roundToInt()
-                    val distText = if (meters >= 1000) "%.1f km".format(meters / 1000.0) else "$meters m"
+                    val distText = if (meters >= 1000) {
+                        String.format(Locale.US, "%.1f km", meters / 1000.0)
+                    } else {
+                        "$meters m"
+                    }
                     val prefix = if (route.isStreetRouted) "→" else "~"
                     Box(
                         modifier = Modifier
@@ -153,6 +167,22 @@ fun MinimapScreen(
                             fontWeight = FontWeight.Bold,
                         )
                     }
+                }
+            }
+
+            if (state.compassNeedsCalibration && !state.isSimWalking) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xD90A0D10))
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "Calibrate compass (∞)",
+                        color = GoldAccent,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
                 }
             }
         }
@@ -229,8 +259,14 @@ fun MinimapScreen(
             )
         }
 
-        // Permission prompt overlay if GPS hasn't been granted yet (can still dismiss/use SIM)
+        // Permission prompt overlay if precise GPS hasn't been granted yet (can still use SIM)
         if (!hasLocationPermission && !state.isSimWalking) {
+            val useSettings = permissionPermanentlyDenied || hasApproximateOnly
+            val promptMessage = when {
+                hasApproximateOnly -> "Precise GPS needed to clear fog of war"
+                permissionPermanentlyDenied -> "Enable Precise Location in Settings"
+                else -> "Allow GPS to clear fog of war"
+            }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -243,20 +279,20 @@ fun MinimapScreen(
                     modifier = Modifier.padding(horizontal = 24.dp),
                 ) {
                     Text(
-                        text = "Allow GPS to clear fog of war",
+                        text = promptMessage,
                         color = Color.White,
                         fontSize = 13.sp,
                         textAlign = TextAlign.Center,
                     )
                     Button(
-                        onClick = onRequestPermission,
+                        onClick = if (useSettings) onOpenAppSettings else onRequestPermission,
                         colors = ButtonDefaults.buttonColors(
                             backgroundColor = GoldAccent,
                             contentColor = Color.Black,
                         ),
                     ) {
                         Text(
-                            text = "Grant",
+                            text = if (useSettings) "Settings" else "Grant",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )

@@ -29,4 +29,26 @@ class CompassManagerTest {
             0.01f,
         )
     }
+
+    @Test
+    fun appliesTrueNorthMagneticDeclination() {
+        // Positive East declination (+3.0° in Switzerland) shifts heading clockwise cleanly
+        assertEquals(
+            3.0f,
+            CompassManager.normalizeHeadingDegrees(
+                rawAzimuthDeg = 90f,
+                declinationDeg = 3.0f,
+            ),
+            0.01f,
+        )
+        // Negative West declination (-5.0°) wraps smoothly across 0°/360°
+        assertEquals(
+            355.0f,
+            CompassManager.normalizeHeadingDegrees(
+                rawAzimuthDeg = 90f,
+                declinationDeg = -5.0f,
+            ),
+            0.01f,
+        )
+    }
 }

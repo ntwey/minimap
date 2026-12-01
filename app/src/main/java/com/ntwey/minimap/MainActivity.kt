@@ -1,8 +1,11 @@
 package com.ntwey.minimap
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -14,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.InputDeviceCompat
 import androidx.core.view.MotionEventCompat
@@ -39,6 +43,8 @@ class MainActivity : ComponentActivity() {
     private var burnInProtectionRequired by mutableStateOf(false)
     private var ambientTick by mutableIntStateOf(0)
     private var hasLocationPermission by mutableStateOf(false)
+    private var hasApproximateOnly by mutableStateOf(false)
+    private var permissionPermanentlyDenied by mutableStateOf(false)
     private var isActivityResumed = false
     private var userPausedTracking = false
     private var lastHapticZoomBucket: Int = -1
@@ -69,9 +75,16 @@ class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true
-        hasLocationPermission = granted
-        if (granted) {
+        val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        val coarseGranted = results[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
+            checkCoarseLocationGranted()
+        hasLocationPermission = fineGranted
+        hasApproximateOnly = !fineGranted && coarseGranted
+        permissionPermanentlyDenied = !fineGranted && !ActivityCompat.shouldShowRequestPermissionRationale(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        )
+        if (fineGranted) {
             userPausedTracking = false
             LocationTrackingService.start(this)
         }
@@ -91,7 +104,22 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        hasLocationPermission = checkFineLocationGranted()
+        lifecycleScope.launch {
+            compassManager.needsCalibration.collect { needsCal ->
+                viewModel.updateCompassCalibration(needsCal)
+            }
+        }
+
+        // Feed real GPS coordinates to CompassManager for True North magnetic declination
+        lifecycleScope.launch {
+            TrackingStateBus.latestFix.collect { fix ->
+                if (fix != null) {
+                    compassManager.updateLocation(fix.lat, fix.lon)
+                }
+            }
+        }
+
+        refreshPermissionFlags()
         if (hasLocationPermission) {
             LocationTrackingService.start(this)
         }
@@ -107,7 +135,10 @@ class MainActivity : ComponentActivity() {
                     burnInProtectionRequired = burnInProtectionRequired,
                     ambientTick = ambientTick,
                     hasLocationPermission = hasLocationPermission,
+                    hasApproximateOnly = hasApproximateOnly,
+                    permissionPermanentlyDenied = permissionPermanentlyDenied,
                     onRequestPermission = ::requestRequiredPermissions,
+                    onOpenAppSettings = ::openAppSettings,
                     onToggleTracking = ::toggleTracking,
                     onResetProgress = viewModel::resetProgress,
                     onPoiTap = viewModel::toggleInterestedPoi,
@@ -150,7 +181,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        hasLocationPermission = checkFineLocationGranted()
+        refreshPermissionFlags()
         syncUiVisibility()
         viewModel.reloadCityPackIfChanged()
         if (hasLocationPermission && !userPausedTracking && !TrackingStateBus.isTracking.value) {
@@ -174,7 +205,8 @@ class MainActivity : ComponentActivity() {
 
     private fun toggleTracking() {
         if (!hasLocationPermission) {
-            requestRequiredPermissions()
+            if (permissionPermanentlyDenied || hasApproximateOnly) openAppSettings()
+            else requestRequiredPermissions()
             return
         }
         if (TrackingStateBus.isTracking.value) {
@@ -186,10 +218,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun refreshPermissionFlags() {
+        val fine = checkFineLocationGranted()
+        val coarse = checkCoarseLocationGranted()
+        hasLocationPermission = fine
+        hasApproximateOnly = !fine && coarse
+        if (fine) {
+            permissionPermanentlyDenied = false
+        }
+    }
+
     private fun checkFineLocationGranted(): Boolean {
         return ContextCompat.checkSelfPermission(
             this,
             Manifest.permission.ACCESS_FINE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun checkCoarseLocationGranted(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
         ) == PackageManager.PERMISSION_GRANTED
     }
 
@@ -201,6 +250,14 @@ class MainActivity : ComponentActivity() {
                 Manifest.permission.POST_NOTIFICATIONS,
             )
         )
+    }
+
+    private fun openAppSettings() {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", packageName, null),
+        )
+        startActivity(intent)
     }
 
     companion object {
