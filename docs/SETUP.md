@@ -119,21 +119,47 @@ If you prefer exporting JSON manually from [overpass-turbo.eu](https://overpass-
 python3 tools/fetch_pois.py --raw-input export.json -o city_packs/pois.json
 ```
 
-### B. Offline Dark-OLED Map Tiles (`city.mbtiles`)
+### B. Offline Dark-OLED Map Tiles (`city.mbtiles`) via `tools/build_mbtiles.py`
 
-> **Tile Policy Note:** Do not bulk-scrape `tile.openstreetmap.org`. Generate tiles locally from a free OpenStreetMap extract instead.
+> **Tile Policy Note:** Never bulk-scrape `tile.openstreetmap.org`. `tools/build_mbtiles.py` blocks it by default and renders dark-OLED tiles locally from OSM geometry (or packs tiles from your own local server/QGIS export).
 
-1. Download a city/region `.osm.pbf` extract from [Geofabrik](https://download.geofabrik.de/) or [BBBike](https://extract.bbbike.org/).
-2. Render `256×256` PNG/WebP tiles for zoom levels **`13`–`17`** into `city.mbtiles`:
-   * **GUI option (easiest):** Open the extract in **QGIS**, apply a dark high-contrast road/water/park style, and run *Processing Toolbox → Generate XYZ tiles (MBTiles)*.
-   * **CLI option:** Use **Tilemaker** or **Maperitive** for repeatable multi-city exports.
-3. **Recommended OLED dark palette:**
-   * Land/background: `#0A0D10`
-   * Water: `#1E2A38`
-   * Parks/green space: `#14261C`
-   * Minor streets: `#4A5568`
-   * Main roads: `#A0AEC0`
-   * Labels: `#E2E8F0`
+**Option 1 — Self-rendered dark-OLED tiles (easiest, no QGIS or API key needed):**
+
+Requires Pillow (`pip install pillow`):
+
+```bash
+# Render zooms 13–17 for a 2.5 km walking radius around a city center
+python3 tools/build_mbtiles.py render \
+  --center 47.3769,8.5417 --radius-km 2.5 \
+  --zooms 13-17 --format webp \
+  -o city_packs/zurich.mbtiles
+
+# Add subtle building footprints at Z16–17 (slower Overpass query)
+python3 tools/build_mbtiles.py render \
+  --bbox 47.36,8.52,47.39,8.56 --include-buildings \
+  -o city_packs/zurich.mbtiles
+```
+
+**Option 2 — Fetch from a local TileServer-GL or custom XYZ provider (no Pillow needed):**
+
+```bash
+python3 tools/build_mbtiles.py fetch \
+  --center 47.3769,8.5417 --radius-km 2.5 --zooms 13-17 \
+  --url-template "http://localhost:8080/styles/dark/{z}/{x}/{y}.png" \
+  -o city_packs/zurich.mbtiles
+```
+
+**Option 3 — Pack a QGIS / Maperitive `z/x/y.png` directory (no Pillow needed):**
+
+```bash
+python3 tools/build_mbtiles.py pack ./qgis_tiles -o city_packs/zurich.mbtiles
+```
+
+**Inspect any `.mbtiles` archive before pushing to your watch:**
+
+```bash
+python3 tools/build_mbtiles.py inspect city_packs/zurich.mbtiles
+```
 
 ---
 
