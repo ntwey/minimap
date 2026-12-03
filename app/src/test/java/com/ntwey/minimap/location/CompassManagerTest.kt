@@ -51,4 +51,19 @@ class CompassManagerTest {
             0.01f,
         )
     }
+
+    @Test
+    fun supportsCustomHardwareCalibrationOffsetAndWrapAroundAngles() {
+        // Watches without a 90° sensor-frame offset can pass calibrationOffsetDeg = 0f
+        assertEquals(
+            45f,
+            CompassManager.normalizeHeadingDegrees(
+                rawAzimuthDeg = 45f,
+                calibrationOffsetDeg = 0f,
+            ),
+            0.01f,
+        )
+        // Shortest angular delta across 359° -> 1° wrap-around is 2°
+        assertEquals(2f, CompassManager.angularDeltaDegrees(359f, 1f), 0.01f)
+    }
 }

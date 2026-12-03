@@ -7,6 +7,8 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
 import android.view.Display
 import android.view.Surface
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,14 +18,15 @@ import kotlin.math.abs
 
 /**
  * Low-power watch compass using [Sensor.TYPE_ROTATION_VECTOR] at [SensorManager.SENSOR_DELAY_UI].
- * - Applies display orientation (crown left vs. right), Pixel Watch 3's -90° wrist-facing
- *   alignment, and True North magnetic declination via [GeomagneticField].
+ * - Caches display rotation via [DisplayManager.DisplayListener] instead of querying Binder IPC on
+ *   every sensor event (fixes P12), and supports configurable [calibrationOffsetDeg].
+ * - Applies True North magnetic declination via [GeomagneticField].
  * - Remaps the rotation matrix when the watch is tilted steeply (>60° pitch) to avoid gimbal lock.
  * - Reports low sensor accuracy via [needsCalibration] so the UI can show a figure-8 hint.
  */
 class CompassManager(
     context: Context,
-    private val calibrationOffsetDeg: Float = DEFAULT_CALIBRATION_OFFSET_DEG,
+    calibrationOffsetDeg: Float = DEFAULT_CALIBRATION_OFFSET_DEG,
 ) : SensorEventListener {
 
     private val sensorManager = context.getSystemService(SensorManager::class.java)
@@ -39,6 +42,22 @@ class CompassManager(
     @Volatile
     private var declinationDeg: Float = 0f
 
+    @Volatile
+    var calibrationOffsetDeg: Float = calibrationOffsetDeg
+
+    @Volatile
+    private var cachedDisplayRotation: Int = readDefaultDisplayRotation()
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                cachedDisplayRotation = readDefaultDisplayRotation()
+            }
+        }
+    }
+
     private val _azimuthDegrees = MutableStateFlow(0f)
     val azimuthDegrees: StateFlow<Float> = _azimuthDegrees.asStateFlow()
 
@@ -49,14 +68,23 @@ class CompassManager(
 
     fun start() {
         if (registered || rotationSensor == null) return
+        cachedDisplayRotation = readDefaultDisplayRotation()
+        displayManager?.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
         sensorManager?.registerListener(this, rotationSensor, SensorManager.SENSOR_DELAY_UI)
         registered = true
     }
 
     fun stop() {
         if (!registered) return
+        displayManager?.unregisterDisplayListener(displayListener)
         sensorManager?.unregisterListener(this)
         registered = false
+    }
+
+    private fun readDefaultDisplayRotation(): Int {
+        return displayManager
+            ?.getDisplay(Display.DEFAULT_DISPLAY)
+            ?.rotation ?: Surface.ROTATION_0
     }
 
     /**
@@ -93,13 +121,9 @@ class CompassManager(
             Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
         }
 
-        val displayRotation = displayManager
-            ?.getDisplay(Display.DEFAULT_DISPLAY)
-            ?.rotation ?: Surface.ROTATION_0
-
         val correctedDeg = normalizeHeadingDegrees(
             rawAzimuthDeg = rawDeg,
-            displayRotation = displayRotation,
+            displayRotation = cachedDisplayRotation,
             calibrationOffsetDeg = calibrationOffsetDeg,
             declinationDeg = declinationDeg,
         )
@@ -138,8 +162,8 @@ class CompassManager(
         }
 
         /**
-         * Compensates for the +90° clockwise crown alignment on Pixel Watch 3 so the player
-         * arrow points toward 12 o'clock (North) instead of 3 o'clock (crown) when facing North.
+         * Default wrist-facing crown alignment offset for Pixel Watch 3 (crown at 3 o'clock).
+         * Configurable via [CompassManager.calibrationOffsetDeg] for other watch hardware.
          */
         const val DEFAULT_CALIBRATION_OFFSET_DEG = -90f
 

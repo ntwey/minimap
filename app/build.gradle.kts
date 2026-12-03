@@ -9,6 +9,10 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
+val resolvedVersionCode = (findProperty("versionCode") as? String)?.toIntOrNull()
+    ?: System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+    ?: 1
+
 android {
     namespace = "com.ntwey.minimap"
     compileSdk = 35
@@ -17,13 +21,14 @@ android {
         applicationId = "com.ntwey.minimap"
         minSdk = 34
         targetSdk = 35
-        versionCode = 1
+        versionCode = resolvedVersionCode
         versionName = "0.1.0"
     }
 
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -42,6 +47,12 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
+    }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = true
     }
 
     packaging {
