@@ -153,10 +153,19 @@ class WalkGraph(
     }
 
     companion object {
+        /** Cap walk-graph JSON file size to 24 MB to protect watch heap against malformed inputs (S3). */
+        const val MAX_GRAPH_FILE_BYTES = 24L * 1024L * 1024L
+
         private val NODES_KEY = "\"nodes\"".toByteArray(Charsets.US_ASCII)
         private val EDGES_KEY = "\"edges\"".toByteArray(Charsets.US_ASCII)
 
-        fun fromFile(file: File): WalkGraph = fromUtf8Bytes(file.readBytes())
+        fun fromFile(file: File): WalkGraph {
+            val size = file.length()
+            require(size in 1L..MAX_GRAPH_FILE_BYTES) {
+                "walk_graph file size ($size B) exceeds safe limit ($MAX_GRAPH_FILE_BYTES B)"
+            }
+            return fromUtf8Bytes(file.readBytes())
+        }
 
         /**
          * Parse `{"nodes":[[lat,lon],...],"edges":[[u,v,dist_m],...]}` produced by `tools/build_walk_graph.py`.
@@ -193,6 +202,13 @@ class WalkGraph(
                         pendingLat = value
                         expectingLat = false
                     } else {
+                        if (!pendingLat.isFinite() || !value.isFinite() ||
+                            pendingLat !in -90.0..90.0 || value !in -180.0..180.0
+                        ) {
+                            throw IllegalArgumentException(
+                                "Invalid walk_graph coordinate at node $nodeCount: ($pendingLat, $value)"
+                            )
+                        }
                         if (nodeCount == cap) {
                             cap *= 2
                             lats = lats.copyOf(cap)
@@ -206,6 +222,9 @@ class WalkGraph(
                 } else {
                     i++
                 }
+            }
+            if (!expectingLat) {
+                throw IllegalArgumentException("Truncated lat/lon pair in walk_graph 'nodes' array")
             }
             if (lats.size != nodeCount) {
                 lats = lats.copyOf(nodeCount)
@@ -348,7 +367,9 @@ class WalkGraph(
                 while (i < limit) {
                     val d = bytes[i].toInt() - '0'.code
                     if (d !in 0..9) break
-                    exp = exp * 10 + d
+                    if (exp < 1_000) {
+                        exp = exp * 10 + d
+                    }
                     i++
                 }
                 if (expNeg) exp = -exp
