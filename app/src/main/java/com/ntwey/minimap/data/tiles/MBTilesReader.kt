@@ -97,25 +97,37 @@ class MBTilesReader(val file: File) : Closeable {
 
         val centerParts = map["center"]?.split(",")?.map { it.trim() }
         val centerLon = centerParts?.getOrNull(0)?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it in -180.0..180.0 }
         val centerLat = centerParts?.getOrNull(1)?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it in -90.0..90.0 }
         val defaultZoom = centerParts?.getOrNull(2)?.toFloatOrNull()
+            ?.takeIf { it.isFinite() && it in 0f..24f }
 
         val boundsParts = map["bounds"]?.split(",")?.map { it.trim().toDoubleOrNull() }
-        val bounds = if (boundsParts != null && boundsParts.size == 4 && boundsParts.all { it != null }) {
-            Bounds(
-                west = boundsParts[0]!!,
-                south = boundsParts[1]!!,
-                east = boundsParts[2]!!,
-                north = boundsParts[3]!!,
-            )
+        val bounds = if (boundsParts != null && boundsParts.size == 4 && boundsParts.all { it != null && it.isFinite() }) {
+            val west = boundsParts[0]!!
+            val south = boundsParts[1]!!
+            val east = boundsParts[2]!!
+            val north = boundsParts[3]!!
+            if (west in -180.0..180.0 && east in -180.0..180.0 &&
+                south in -90.0..90.0 && north in -90.0..90.0 &&
+                west <= east && south <= north
+            ) {
+                Bounds(west = west, south = south, east = east, north = north)
+            } else {
+                null
+            }
         } else {
             null
         }
 
+        val resolvedMinZ = (actualMinZ ?: map["minzoom"]?.toIntOrNull() ?: 13).coerceIn(0, 22)
+        val resolvedMaxZ = (actualMaxZ ?: map["maxzoom"]?.toIntOrNull() ?: 17).coerceIn(resolvedMinZ, 22)
+
         return Metadata(
-            name = map["name"] ?: file.nameWithoutExtension,
-            minZoom = actualMinZ ?: map["minzoom"]?.toIntOrNull() ?: 13,
-            maxZoom = actualMaxZ ?: map["maxzoom"]?.toIntOrNull() ?: 17,
+            name = (map["name"] ?: file.nameWithoutExtension).take(128),
+            minZoom = resolvedMinZ,
+            maxZoom = resolvedMaxZ,
             centerLat = centerLat,
             centerLon = centerLon,
             defaultZoom = defaultZoom,
@@ -198,6 +210,25 @@ class MBTilesReader(val file: File) : Closeable {
             Log.w(TAG, "Tile query failed for z=${key.z} x=${key.x} y=${key.y}", err)
         }.getOrNull() ?: return null
 
+        if (blob.isEmpty() || blob.size > MAX_TILE_BLOB_BYTES) {
+            Log.w(TAG, "Rejected tile z=${key.z} x=${key.x} y=${key.y} with invalid blob size (${blob.size} B)")
+            return null
+        }
+
+        // Probe image dimensions before allocating pixel memory to block decompression bombs (S3)
+        val boundsProbe = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(blob, 0, blob.size, boundsProbe)
+        if (boundsProbe.outWidth !in 1..MAX_TILE_DIMENSION_PX ||
+            boundsProbe.outHeight !in 1..MAX_TILE_DIMENSION_PX
+        ) {
+            Log.w(
+                TAG,
+                "Rejected tile z=${key.z} x=${key.x} y=${key.y} with dimensions " +
+                    "${boundsProbe.outWidth}x${boundsProbe.outHeight}",
+            )
+            return null
+        }
+
         val options = BitmapFactory.Options().apply {
             // ARGB_8888 is native to Adreno/Skia for PorterDuff SrcAtop compositing
             inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -224,5 +255,7 @@ class MBTilesReader(val file: File) : Closeable {
     companion object {
         private const val TAG = "MBTilesReader"
         private const val MAX_MISSING_CACHE = 2048
+        internal const val MAX_TILE_BLOB_BYTES = 512 * 1024
+        internal const val MAX_TILE_DIMENSION_PX = 512
     }
 }
