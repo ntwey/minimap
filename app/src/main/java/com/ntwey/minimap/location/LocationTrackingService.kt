@@ -134,6 +134,7 @@ class LocationTrackingService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private lateinit var fusedClient: FusedLocationProviderClient
     private lateinit var fogEngine: FogDiscoveryEngine
+    private lateinit var fixBatchQueue: SequentialFixBatchQueue
 
     private var sensorManager: SensorManager? = null
     private var significantMotionSensor: Sensor? = null
@@ -172,16 +173,8 @@ class LocationTrackingService : Service() {
                 noteMovement(fix)
             }
 
-            // Launch one coroutine per batch so fixes are fed to fogEngine strictly in order
-            serviceScope.launch {
-                for (fix in validFixes) {
-                    val step = fogEngine.onPositionUpdate(fix.lat, fix.lon, fix.timestampMs)
-                    if (step.newlyDiscoveredPois.isNotEmpty()) {
-                        triggerDiscoveryHaptic()
-                        step.newlyDiscoveredPois.forEach { TrackingStateBus.emitDiscovery(it) }
-                    }
-                }
-            }
+            // Enqueue onto a single FIFO consumer so batches never overtake each other on IO threads
+            fixBatchQueue.enqueue(validFixes)
         }
     }
 
@@ -201,6 +194,13 @@ class LocationTrackingService : Service() {
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
         val dao = AppDatabase.getInstance(this).minimapDao()
         fogEngine = FogDiscoveryEngine(RoomFogStore(dao))
+        fixBatchQueue = SequentialFixBatchQueue(serviceScope) { fix ->
+            val step = fogEngine.onPositionUpdate(fix.lat, fix.lon, fix.timestampMs)
+            if (step.newlyDiscoveredPois.isNotEmpty()) {
+                triggerDiscoveryHaptic()
+                step.newlyDiscoveredPois.forEach { TrackingStateBus.emitDiscovery(it) }
+            }
+        }
         sensorManager = getSystemService(SensorManager::class.java)
         significantMotionSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
         serviceScope.launch {
@@ -212,6 +212,7 @@ class LocationTrackingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            TrackingPreferences.setEnabledByUser(this, false)
             shutdown()
             return START_NOT_STICKY
         }
@@ -468,6 +469,9 @@ class LocationTrackingService : Service() {
 
     override fun onDestroy() {
         running = false
+        if (::fixBatchQueue.isInitialized) {
+            fixBatchQueue.close()
+        }
         fusedClient.removeLocationUpdates(locationCallback)
         significantMotionSensor?.let { sensorManager?.cancelTriggerSensor(motionTrigger, it) }
         TrackingStateBus.setMode(TrackingMode.OFF)
