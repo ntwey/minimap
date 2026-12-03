@@ -33,8 +33,11 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ntwey.minimap.data.db.VisitedCellEntity
 import com.ntwey.minimap.data.routing.WalkRoute
 import com.ntwey.minimap.data.tiles.MBTilesReader
@@ -59,7 +62,60 @@ private val FallbackLand = Color(0xFF0E141B)
 private val FallbackGrid = Color(0xFF223040)
 private val PlayerCone = Color(0x33E8B949)
 
-private const val POI_TAP_RADIUS_PX = 44f
+/**
+ * Density-converted HUD dimensions & reusable scratch [Path] objects so the 60 Hz Canvas pass
+ * respects 41mm/45mm watch densities & font scaling (fixes P5, P6) with zero per-frame allocations (fixes P7).
+ */
+private class HudDrawResources(
+    val poiTapRadiusPx: Float,
+    val innerRingStrokePx: Float,
+    val bezelInsetPx: Float,
+    val bezelStrokePx: Float,
+    val northRimInsetPx: Float,
+    val northBaselineShiftPx: Float,
+    val poiRimMarginPx: Float,
+    val rimChevronInsetPx: Float,
+    val rimChevronTipOutPx: Float,
+    val rimChevronBaseInPx: Float,
+    val undiscoveredRadiusPx: Float,
+    val undiscoveredStrokePx: Float,
+    val undiscoveredBaselineShiftPx: Float,
+    val interestedGlowRadiusPx: Float,
+    val interestedRadiusPx: Float,
+    val interestedStrokePx: Float,
+    val interestedBaselineShiftPx: Float,
+    val discoveredDiamondRadiusPx: Float,
+    val discoveredStrokePx: Float,
+    val routeStreetWidthPx: Float,
+    val routeDirectWidthPx: Float,
+    val dotStreetSpacingPx: Float,
+    val dotDirectSpacingPx: Float,
+    val dotStreetRadiusPx: Float,
+    val dotDirectRadiusPx: Float,
+    val dotOutlineExtraPx: Float,
+    val nextStepOrbitPx: Float,
+    val nextStepTipPx: Float,
+    val nextStepHalfWidthPx: Float,
+    val nextStepBasePx: Float,
+    val nextStepNotchPx: Float,
+    val nextStepStrokePx: Float,
+    val coneHalfWidthPx: Float,
+    val coneLengthPx: Float,
+    val arrowTipPx: Float,
+    val arrowHalfWidthPx: Float,
+    val arrowBasePx: Float,
+    val arrowNotchPx: Float,
+    val arrowStrokePx: Float,
+    val fallbackGridSpacingPx: Float,
+    val fallbackGridStrokePx: Float,
+) {
+    val routePath = Path()
+    val nextStepPath = Path()
+    val diamondPath = Path()
+    val chevronPath = Path()
+    val conePath = Path()
+    val arrowPath = Path()
+}
 
 /**
  * Circular OLED Witcher-style minimap renderer:
@@ -78,35 +134,90 @@ fun MinimapCanvas(
     onPoiTap: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val density = LocalDensity.current
+    val questionTextPx = with(density) { 14.sp.toPx() }
+    val interestedTextPx = with(density) { 15.sp.toPx() }
+    val northTextPx = with(density) { 10.sp.toPx() }
+    val shadowRadiusPx = with(density) { 2.dp.toPx() }
+
+    val hud = remember(density) {
+        with(density) {
+            HudDrawResources(
+                poiTapRadiusPx = 24.dp.toPx(), // 48dp diameter accessible tap target (P5)
+                innerRingStrokePx = 0.8.dp.toPx(),
+                bezelInsetPx = 1.5.dp.toPx(),
+                bezelStrokePx = 1.5.dp.toPx(),
+                northRimInsetPx = 9.dp.toPx(),
+                northBaselineShiftPx = 3.5.dp.toPx(),
+                poiRimMarginPx = 10.dp.toPx(),
+                rimChevronInsetPx = 5.5.dp.toPx(),
+                rimChevronTipOutPx = 2.2.dp.toPx(),
+                rimChevronBaseInPx = 4.5.dp.toPx(),
+                undiscoveredRadiusPx = 7.5.dp.toPx(),
+                undiscoveredStrokePx = 1.dp.toPx(),
+                undiscoveredBaselineShiftPx = 5.sp.toPx(),
+                interestedGlowRadiusPx = 12.dp.toPx(),
+                interestedRadiusPx = 8.5.dp.toPx(),
+                interestedStrokePx = 1.4.dp.toPx(),
+                interestedBaselineShiftPx = 5.5.sp.toPx(),
+                discoveredDiamondRadiusPx = 4.dp.toPx(),
+                discoveredStrokePx = 1.dp.toPx(),
+                routeStreetWidthPx = 4.dp.toPx(),
+                routeDirectWidthPx = 1.8.dp.toPx(),
+                dotStreetSpacingPx = 7.5.dp.toPx(),
+                dotDirectSpacingPx = 10.dp.toPx(),
+                dotStreetRadiusPx = 1.8.dp.toPx(),
+                dotDirectRadiusPx = 1.4.dp.toPx(),
+                dotOutlineExtraPx = 0.7.dp.toPx(),
+                nextStepOrbitPx = 16.dp.toPx(),
+                nextStepTipPx = 4.dp.toPx(),
+                nextStepHalfWidthPx = 3.5.dp.toPx(),
+                nextStepBasePx = 2.4.dp.toPx(),
+                nextStepNotchPx = 0.6.dp.toPx(),
+                nextStepStrokePx = 1.7.dp.toPx(),
+                coneHalfWidthPx = 10.dp.toPx(),
+                coneLengthPx = 21.dp.toPx(),
+                arrowTipPx = 7.5.dp.toPx(),
+                arrowHalfWidthPx = 5.dp.toPx(),
+                arrowBasePx = 5.8.dp.toPx(),
+                arrowNotchPx = 2.8.dp.toPx(),
+                arrowStrokePx = 2.dp.toPx(),
+                fallbackGridSpacingPx = 26.dp.toPx(),
+                fallbackGridStrokePx = 0.9.dp.toPx(),
+            )
+        }
+    }
+
     val latestState by rememberUpdatedState(state)
     val latestOnPoiTap by rememberUpdatedState(onPoiTap)
+    val latestTapRadiusPx by rememberUpdatedState(hud.poiTapRadiusPx)
 
-    val questionPaint = remember {
+    val questionPaint = remember(questionTextPx, shadowRadiusPx) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.parseColor("#E8B949")
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = 26f
-            setShadowLayer(4f, 0f, 0f, android.graphics.Color.BLACK)
+            textSize = questionTextPx
+            setShadowLayer(shadowRadiusPx, 0f, 0f, android.graphics.Color.BLACK)
         }
     }
 
-    val interestedQuestionPaint = remember {
+    val interestedQuestionPaint = remember(interestedTextPx, shadowRadiusPx) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.parseColor("#FFFBEB")
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = 28f
-            setShadowLayer(5f, 0f, 0f, android.graphics.Color.BLACK)
+            textSize = interestedTextPx
+            setShadowLayer(shadowRadiusPx, 0f, 0f, android.graphics.Color.BLACK)
         }
     }
 
-    val northPaint = remember {
+    val northPaint = remember(northTextPx) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.parseColor("#E8B949")
             textAlign = Paint.Align.CENTER
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            textSize = 18f
+            textSize = northTextPx
         }
     }
 
@@ -131,7 +242,7 @@ fun MinimapCanvas(
                     val sinR = sin(rotRad).toFloat()
 
                     var hitId: String? = null
-                    var bestDist = POI_TAP_RADIUS_PX
+                    var bestDist = latestTapRadiusPx
                     for (poi in s.pois) {
                         if (poi.discovered) continue
                         val poiWorld = MercatorMath.latLonToWorldPixel(poi.lat, poi.lon, zoomD)
@@ -160,6 +271,8 @@ fun MinimapCanvas(
             zoom = state.zoom,
             visibleFogCells = state.visibleFogCells,
             tileReader = tileReader,
+            fallbackGridSpacingPx = hud.fallbackGridSpacingPx,
+            fallbackGridStrokePx = hud.fallbackGridStrokePx,
             rotationZProvider = { latestMapRotationDeg },
         )
 
@@ -178,13 +291,13 @@ fun MinimapCanvas(
                 color = RingStroke,
                 radius = radius * 0.56f,
                 center = center,
-                style = Stroke(width = 1.2f),
+                style = Stroke(width = hud.innerRingStrokePx),
             )
             drawCircle(
                 color = RingStroke,
-                radius = radius - 3f,
+                radius = radius - hud.bezelInsetPx,
                 center = center,
-                style = Stroke(width = 2.5f),
+                style = Stroke(width = hud.bezelStrokePx),
             )
 
             // Witcher-style dotted street walking trail to the marked Interested '?' POI
@@ -196,22 +309,34 @@ fun MinimapCanvas(
                     center = center,
                     cosR = cosR,
                     sinR = sinR,
+                    hud = hud,
                 )
             }
 
             // Cardinal North marker around the rim
             val northAngleRad = Math.toRadians((mapRotationDeg - 90f).toDouble())
             val northPos = Offset(
-                x = center.x + cos(northAngleRad).toFloat() * (radius - 16f),
-                y = center.y + sin(northAngleRad).toFloat() * (radius - 16f),
+                x = center.x + cos(northAngleRad).toFloat() * (radius - hud.northRimInsetPx),
+                y = center.y + sin(northAngleRad).toFloat() * (radius - hud.northRimInsetPx),
             )
             drawIntoCanvas { canvas ->
-                canvas.nativeCanvas.drawText("N", northPos.x, northPos.y + 6f, northPaint)
+                canvas.nativeCanvas.drawText(
+                    "N",
+                    northPos.x,
+                    northPos.y + hud.northBaselineShiftPx,
+                    northPaint,
+                )
             }
 
-            // Collect off-screen undiscovered POIs to draw edge chevrons
-            val offscreenUndiscovered = mutableListOf<Triple<Double, Float, Boolean>>()
+            // Track top-2 off-screen chevrons in primitive locals without allocating lists/Triples (P7)
+            var top1Score = Double.POSITIVE_INFINITY
+            var top1Angle = 0f
+            var top1Interested = false
+            var top2Score = Double.POSITIVE_INFINITY
+            var top2Angle = 0f
+            var top2Interested = false
 
+            val visibleLimit = radius - hud.poiRimMarginPx
             for (poi in state.pois) {
                 val poiWorld = MercatorMath.latLonToWorldPixel(poi.lat, poi.lon, zoomD)
                 val dx = (poiWorld.x - playerWorld.x).toFloat()
@@ -223,43 +348,50 @@ fun MinimapCanvas(
                 val screenPos = Offset(center.x + rx, center.y + ry)
                 val isInterested = poi.id == state.interestedPoiId && !poi.discovered
 
-                if (distPx <= radius - 18f) {
+                if (distPx <= visibleLimit) {
                     when {
-                        poi.discovered -> drawDiscoveredMarker(screenPos)
-                        isInterested -> drawInterestedQuestionMark(screenPos, interestedQuestionPaint)
-                        else -> drawUndiscoveredQuestionMark(screenPos, questionPaint)
+                        poi.discovered -> drawDiscoveredMarker(screenPos, hud)
+                        isInterested -> drawInterestedQuestionMark(screenPos, interestedQuestionPaint, hud)
+                        else -> drawUndiscoveredQuestionMark(screenPos, questionPaint, hud)
                     }
                 } else if (!poi.discovered) {
                     val angle = atan2(ry, rx)
-                    offscreenUndiscovered.add(Triple(distPx.toDouble(), angle, isInterested))
+                    // Interested POI always sorts ahead of non-interested POIs
+                    val score = if (isInterested) -1e12 + distPx.toDouble() else distPx.toDouble()
+                    if (score < top1Score) {
+                        top2Score = top1Score
+                        top2Angle = top1Angle
+                        top2Interested = top1Interested
+                        top1Score = score
+                        top1Angle = angle
+                        top1Interested = isInterested
+                    } else if (score < top2Score) {
+                        top2Score = score
+                        top2Angle = angle
+                        top2Interested = isInterested
+                    }
                 }
             }
 
-            // Draw rim chevrons: always prioritize the Interested '?' if off-screen, plus closest 2
-            val sortedOffscreen = offscreenUndiscovered.sortedWith(
-                compareByDescending<Triple<Double, Float, Boolean>> { it.third }
-                    .thenBy { it.first }
-            )
-            sortedOffscreen.take(2).forEach { (_, angleRad, isInterested) ->
-                drawRimChevron(
-                    center = center,
-                    rimRadius = radius - 10f,
-                    angleRad = angleRad,
-                    highlighted = isInterested,
-                )
+            val rimRadius = radius - hud.rimChevronInsetPx
+            if (top1Score.isFinite()) {
+                drawRimChevron(center, rimRadius, top1Angle, top1Interested, hud)
+            }
+            if (top2Score.isFinite()) {
+                drawRimChevron(center, rimRadius, top2Angle, top2Interested, hud)
             }
 
             // Next-street walking direction pointer right around the player (shows immediate turn!)
             state.nextStepBearingDegrees?.let { stepBearing ->
                 val screenStepAngle = stepBearing + mapRotationDeg
                 rotate(degrees = screenStepAngle, pivot = center) {
-                    drawNextStepPointer(center)
+                    drawNextStepPointer(center, hud)
                 }
             }
 
             // Player vision cone + directional navigation arrow
             rotate(degrees = arrowRotationDeg, pivot = center) {
-                drawPlayerArrow(center)
+                drawPlayerArrow(center, hud)
             }
         }
     }
@@ -272,74 +404,81 @@ private fun DrawScope.drawWalkingBreadcrumbs(
     center: Offset,
     cosR: Float,
     sinR: Float,
+    hud: HudDrawResources,
 ) {
-    if (route.points.size < 2) return
+    val pts = route.points
+    if (pts.size < 2) return
 
-    val screenPts = route.points.map { pt ->
-        val world = MercatorMath.latLonToWorldPixel(pt.lat, pt.lon, zoom)
+    fun projectPoint(lat: Double, lon: Double): Offset {
+        val world = MercatorMath.latLonToWorldPixel(lat, lon, zoom)
         val dx = (world.x - playerWorld.x).toFloat()
         val dy = (world.y - playerWorld.y).toFloat()
-        Offset(
+        return Offset(
             center.x + (dx * cosR - dy * sinR),
             center.y + (dx * sinR + dy * cosR),
         )
     }
 
-    // Subtle glowing route path along streets
-    val path = Path().apply {
-        moveTo(screenPts.first().x, screenPts.first().y)
-        for (i in 1 until screenPts.size) {
-            lineTo(screenPts[i].x, screenPts[i].y)
-        }
+    val first = projectPoint(pts[0].lat, pts[0].lon)
+    val path = hud.routePath
+    path.reset()
+    path.moveTo(first.x, first.y)
+    for (i in 1 until pts.size) {
+        val p = projectPoint(pts[i].lat, pts[i].lon)
+        path.lineTo(p.x, p.y)
     }
     drawPath(
         path = path,
         color = if (route.isStreetRouted) RouteGlow else Color(0x3394A3B8),
         style = Stroke(
-            width = if (route.isStreetRouted) 7f else 3f,
+            width = if (route.isStreetRouted) hud.routeStreetWidthPx else hud.routeDirectWidthPx,
             cap = StrokeCap.Round,
             join = StrokeJoin.Round,
         ),
     )
 
-    // Evenly-spaced Witcher-style breadcrumb dots along the walking route
-    val dotSpacing = if (route.isStreetRouted) 13f else 18f
-    val dotRadius = if (route.isStreetRouted) 3.1f else 2.4f
+    // Evenly-spaced Witcher-style breadcrumb dots streamed without intermediate List allocation (P7)
+    val dotSpacing = if (route.isStreetRouted) hud.dotStreetSpacingPx else hud.dotDirectSpacingPx
+    val dotRadius = if (route.isStreetRouted) hud.dotStreetRadiusPx else hud.dotDirectRadiusPx
     val dotColor = if (route.isStreetRouted) RouteBreadcrumb else WitcherGold.copy(alpha = 0.7f)
 
     var carry = dotSpacing // Start first dot slightly ahead of the player arrow
-    for (i in 1 until screenPts.size) {
-        val a = screenPts[i - 1]
-        val b = screenPts[i]
+    var a = first
+    for (i in 1 until pts.size) {
+        val b = projectPoint(pts[i].lat, pts[i].lon)
         val segLen = hypot(b.x - a.x, b.y - a.y)
-        if (segLen < 0.5f) continue
-
-        var distAlong = carry
-        while (distAlong <= segLen) {
-            val t = distAlong / segLen
-            val px = a.x + (b.x - a.x) * t
-            val py = a.y + (b.y - a.y) * t
-            if (px >= -10f && px <= size.width + 10f && py >= -10f && py <= size.height + 10f) {
-                drawCircle(color = Color.Black, radius = dotRadius + 1.2f, center = Offset(px, py))
-                drawCircle(color = dotColor, radius = dotRadius, center = Offset(px, py))
+        if (segLen >= 0.5f) {
+            var distAlong = carry
+            while (distAlong <= segLen) {
+                val t = distAlong / segLen
+                val px = a.x + (b.x - a.x) * t
+                val py = a.y + (b.y - a.y) * t
+                if (px >= -10f && px <= size.width + 10f && py >= -10f && py <= size.height + 10f) {
+                    drawCircle(
+                        color = Color.Black,
+                        radius = dotRadius + hud.dotOutlineExtraPx,
+                        center = Offset(px, py),
+                    )
+                    drawCircle(color = dotColor, radius = dotRadius, center = Offset(px, py))
+                }
+                distAlong += dotSpacing
             }
-            distAlong += dotSpacing
+            carry = distAlong - segLen
         }
-        carry = distAlong - segLen
+        a = b
     }
 }
 
-private fun DrawScope.drawNextStepPointer(center: Offset) {
-    // Crisp sky-blue street-turn chevron orbiting just ahead of the player arrow
-    val tipY = center.y - 28f
-    val pointer = Path().apply {
-        moveTo(center.x, tipY - 7f)
-        lineTo(center.x + 6f, tipY + 4f)
-        lineTo(center.x, tipY + 1f)
-        lineTo(center.x - 6f, tipY + 4f)
-        close()
-    }
-    drawPath(pointer, color = Color.Black, style = Stroke(width = 3f))
+private fun DrawScope.drawNextStepPointer(center: Offset, hud: HudDrawResources) {
+    val tipY = center.y - hud.nextStepOrbitPx
+    val pointer = hud.nextStepPath
+    pointer.reset()
+    pointer.moveTo(center.x, tipY - hud.nextStepTipPx)
+    pointer.lineTo(center.x + hud.nextStepHalfWidthPx, tipY + hud.nextStepBasePx)
+    pointer.lineTo(center.x, tipY + hud.nextStepNotchPx)
+    pointer.lineTo(center.x - hud.nextStepHalfWidthPx, tipY + hud.nextStepBasePx)
+    pointer.close()
+    drawPath(pointer, color = Color.Black, style = Stroke(width = hud.nextStepStrokePx))
     drawPath(pointer, color = GuidanceCyan)
 }
 
@@ -355,6 +494,8 @@ private fun FogMaskedMapLayer(
     zoom: Float,
     visibleFogCells: List<VisitedCellEntity>,
     tileReader: MBTilesReader?,
+    fallbackGridSpacingPx: Float,
+    fallbackGridStrokePx: Float,
     rotationZProvider: () -> Float,
 ) {
     var tileVersion by remember(tileReader) { mutableIntStateOf(0) }
@@ -430,7 +571,12 @@ private fun FogMaskedMapLayer(
             TileDrawResult(drawn = 0, pending = 0)
         }
         if (tileResult.drawn == 0 && tileResult.pending == 0) {
-            drawFallbackGrid(playerWorld = playerWorld, center = center)
+            drawFallbackGrid(
+                playerWorld = playerWorld,
+                center = center,
+                spacing = fallbackGridSpacingPx,
+                strokeWidth = fallbackGridStrokePx,
+            )
         }
     }
 }
@@ -527,8 +673,9 @@ private fun DrawScope.drawOfflineTilesAsync(
 private fun DrawScope.drawFallbackGrid(
     playerWorld: MercatorMath.WorldPixel,
     center: Offset,
+    spacing: Float,
+    strokeWidth: Float,
 ) {
-    val spacing = 48f
     val offsetX = (-(playerWorld.x % spacing)).toFloat()
     val offsetY = (-(playerWorld.y % spacing)).toFloat()
     val halfDiag = hypot(size.width, size.height) / 2f
@@ -539,7 +686,7 @@ private fun DrawScope.drawFallbackGrid(
             color = FallbackGrid,
             start = Offset(x, center.y - halfDiag),
             end = Offset(x, center.y + halfDiag),
-            strokeWidth = 1.5f,
+            strokeWidth = strokeWidth,
             blendMode = BlendMode.SrcAtop,
         )
         x += spacing
@@ -550,51 +697,59 @@ private fun DrawScope.drawFallbackGrid(
             color = FallbackGrid,
             start = Offset(center.x - halfDiag, y),
             end = Offset(center.x + halfDiag, y),
-            strokeWidth = 1.5f,
+            strokeWidth = strokeWidth,
             blendMode = BlendMode.SrcAtop,
         )
         y += spacing
     }
 }
 
-private fun DrawScope.drawUndiscoveredQuestionMark(pos: Offset, paint: Paint) {
-    drawCircle(color = Color(0xCC000000), radius = 13f, center = pos)
+private fun DrawScope.drawUndiscoveredQuestionMark(
+    pos: Offset,
+    paint: Paint,
+    hud: HudDrawResources,
+) {
+    drawCircle(color = Color(0xCC000000), radius = hud.undiscoveredRadiusPx, center = pos)
     drawCircle(
         color = WitcherGold.copy(alpha = 0.65f),
-        radius = 13f,
+        radius = hud.undiscoveredRadiusPx,
         center = pos,
-        style = Stroke(width = 1.5f),
+        style = Stroke(width = hud.undiscoveredStrokePx),
     )
     drawIntoCanvas { canvas ->
-        canvas.nativeCanvas.drawText("?", pos.x, pos.y + 9f, paint)
+        canvas.nativeCanvas.drawText("?", pos.x, pos.y + hud.undiscoveredBaselineShiftPx, paint)
     }
 }
 
-private fun DrawScope.drawInterestedQuestionMark(pos: Offset, paint: Paint) {
-    drawCircle(color = GuidanceCyan.copy(alpha = 0.28f), radius = 21f, center = pos)
-    drawCircle(color = Color(0xE60A0D10), radius = 15f, center = pos)
+private fun DrawScope.drawInterestedQuestionMark(
+    pos: Offset,
+    paint: Paint,
+    hud: HudDrawResources,
+) {
+    drawCircle(color = GuidanceCyan.copy(alpha = 0.28f), radius = hud.interestedGlowRadiusPx, center = pos)
+    drawCircle(color = Color(0xE60A0D10), radius = hud.interestedRadiusPx, center = pos)
     drawCircle(
         color = GuidanceCyan,
-        radius = 15f,
+        radius = hud.interestedRadiusPx,
         center = pos,
-        style = Stroke(width = 2.4f),
+        style = Stroke(width = hud.interestedStrokePx),
     )
     drawIntoCanvas { canvas ->
-        canvas.nativeCanvas.drawText("?", pos.x, pos.y + 10f, paint)
+        canvas.nativeCanvas.drawText("?", pos.x, pos.y + hud.interestedBaselineShiftPx, paint)
     }
 }
 
-private fun DrawScope.drawDiscoveredMarker(pos: Offset) {
-    val r = 7f
-    val diamond = Path().apply {
-        moveTo(pos.x, pos.y - r)
-        lineTo(pos.x + r, pos.y)
-        lineTo(pos.x, pos.y + r)
-        lineTo(pos.x - r, pos.y)
-        close()
-    }
+private fun DrawScope.drawDiscoveredMarker(pos: Offset, hud: HudDrawResources) {
+    val r = hud.discoveredDiamondRadiusPx
+    val diamond = hud.diamondPath
+    diamond.reset()
+    diamond.moveTo(pos.x, pos.y - r)
+    diamond.lineTo(pos.x + r, pos.y)
+    diamond.lineTo(pos.x, pos.y + r)
+    diamond.lineTo(pos.x - r, pos.y)
+    diamond.close()
     drawPath(diamond, color = DiscoveredTeal)
-    drawPath(diamond, color = Color.Black, style = Stroke(width = 1.5f))
+    drawPath(diamond, color = Color.Black, style = Stroke(width = hud.discoveredStrokePx))
 }
 
 private fun DrawScope.drawRimChevron(
@@ -602,44 +757,45 @@ private fun DrawScope.drawRimChevron(
     rimRadius: Float,
     angleRad: Float,
     highlighted: Boolean,
+    hud: HudDrawResources,
 ) {
     val tip = Offset(
-        center.x + cos(angleRad) * (rimRadius + 4f),
-        center.y + sin(angleRad) * (rimRadius + 4f),
+        center.x + cos(angleRad) * (rimRadius + hud.rimChevronTipOutPx),
+        center.y + sin(angleRad) * (rimRadius + hud.rimChevronTipOutPx),
     )
     val left = Offset(
-        center.x + cos(angleRad - 0.065f) * (rimRadius - 8f),
-        center.y + sin(angleRad - 0.065f) * (rimRadius - 8f),
+        center.x + cos(angleRad - 0.065f) * (rimRadius - hud.rimChevronBaseInPx),
+        center.y + sin(angleRad - 0.065f) * (rimRadius - hud.rimChevronBaseInPx),
     )
     val right = Offset(
-        center.x + cos(angleRad + 0.065f) * (rimRadius - 8f),
-        center.y + sin(angleRad + 0.065f) * (rimRadius - 8f),
+        center.x + cos(angleRad + 0.065f) * (rimRadius - hud.rimChevronBaseInPx),
+        center.y + sin(angleRad + 0.065f) * (rimRadius - hud.rimChevronBaseInPx),
     )
-    val chevron = Path().apply {
-        moveTo(tip.x, tip.y)
-        lineTo(left.x, left.y)
-        lineTo(right.x, right.y)
-        close()
-    }
+    val chevron = hud.chevronPath
+    chevron.reset()
+    chevron.moveTo(tip.x, tip.y)
+    chevron.lineTo(left.x, left.y)
+    chevron.lineTo(right.x, right.y)
+    chevron.close()
     drawPath(chevron, color = if (highlighted) GuidanceCyan else WitcherGold)
 }
 
-private fun DrawScope.drawPlayerArrow(center: Offset) {
-    val cone = Path().apply {
-        moveTo(center.x, center.y)
-        lineTo(center.x - 18f, center.y - 38f)
-        lineTo(center.x + 18f, center.y - 38f)
-        close()
-    }
+private fun DrawScope.drawPlayerArrow(center: Offset, hud: HudDrawResources) {
+    val cone = hud.conePath
+    cone.reset()
+    cone.moveTo(center.x, center.y)
+    cone.lineTo(center.x - hud.coneHalfWidthPx, center.y - hud.coneLengthPx)
+    cone.lineTo(center.x + hud.coneHalfWidthPx, center.y - hud.coneLengthPx)
+    cone.close()
     drawPath(cone, color = PlayerCone)
 
-    val arrow = Path().apply {
-        moveTo(center.x, center.y - 13f)
-        lineTo(center.x + 9f, center.y + 10f)
-        lineTo(center.x, center.y + 5f)
-        lineTo(center.x - 9f, center.y + 10f)
-        close()
-    }
-    drawPath(arrow, color = Color.Black, style = Stroke(width = 3.5f))
+    val arrow = hud.arrowPath
+    arrow.reset()
+    arrow.moveTo(center.x, center.y - hud.arrowTipPx)
+    arrow.lineTo(center.x + hud.arrowHalfWidthPx, center.y + hud.arrowBasePx)
+    arrow.lineTo(center.x, center.y + hud.arrowNotchPx)
+    arrow.lineTo(center.x - hud.arrowHalfWidthPx, center.y + hud.arrowBasePx)
+    arrow.close()
+    drawPath(arrow, color = Color.Black, style = Stroke(width = hud.arrowStrokePx))
     drawPath(arrow, color = WitcherGold)
 }

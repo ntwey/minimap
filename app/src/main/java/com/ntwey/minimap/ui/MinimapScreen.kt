@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +24,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -31,9 +37,9 @@ import androidx.compose.ui.unit.sp
 import androidx.wear.compose.material.Button
 import androidx.wear.compose.material.ButtonDefaults
 import androidx.wear.compose.material.Text
+import com.ntwey.minimap.R
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.location.TrackingMode
-import java.util.Locale
 import kotlin.math.roundToInt
 
 private val PillBg = Color(0xB80A0D10)
@@ -74,6 +80,17 @@ fun MinimapScreen(
 
     var showResetConfirm by remember { mutableStateOf(false) }
 
+    val nearestSummary = state.nearestUndiscovered
+    val canvasContentDesc = if (nearestSummary != null) {
+        stringResource(
+            R.string.cd_minimap_canvas_nearest,
+            nearestSummary.first.name,
+            nearestSummary.second.roundToInt(),
+        )
+    } else {
+        stringResource(R.string.cd_minimap_canvas_empty)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -83,39 +100,57 @@ fun MinimapScreen(
             state = state,
             tileReader = tileReader,
             onPoiTap = onPoiTap,
+            modifier = Modifier.semantics {
+                contentDescription = canvasContentDesc
+            },
         )
 
         // Top discovery progress & live zoom pill (+ GPS mode toggle & active walking target readout)
         // Long-press the progress pill to open the Reset Progress confirmation dialog.
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 10.dp),
+                .padding(top = 8.dp),
         ) {
+            val progressDesc = stringResource(
+                R.string.cd_progress_pill,
+                state.discoveredCount,
+                state.totalPoiCount,
+                state.zoom,
+            )
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(PillBg)
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 28.dp)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = progressDesc
+                    }
                     .combinedClickable(
                         onClick = {},
                         onLongClick = { showResetConfirm = true },
-                    )
-                    .padding(horizontal = 10.dp, vertical = 3.dp),
-            ) {
-                Text(
-                    text = String.format(
-                        Locale.US,
-                        "? %d/%d · Z%.1f",
-                        state.discoveredCount,
-                        state.totalPoiCount,
-                        state.zoom,
                     ),
-                    color = GoldAccent,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(PillBg)
+                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.hud_progress_zoom,
+                            state.discoveredCount,
+                            state.totalPoiCount,
+                            state.zoom,
+                        ),
+                        color = GoldAccent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
 
             Row(
@@ -123,49 +158,76 @@ fun MinimapScreen(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (hasLocationPermission && !state.isSimWalking) {
-                    val (gpsLabel, gpsColor) = when (state.trackingMode) {
-                        TrackingMode.LIVE -> "● GPS" to LiveGreen
-                        TrackingMode.BACKGROUND -> "● ECO" to CyanAccent
-                        TrackingMode.PAUSED_STILL -> "● IDLE" to GoldAccent
-                        TrackingMode.OFF -> "GPS OFF" to MutedSlate
+                    val (gpsLabelRes, gpsColor) = when (state.trackingMode) {
+                        TrackingMode.LIVE -> R.string.gps_mode_live to LiveGreen
+                        TrackingMode.BACKGROUND -> R.string.gps_mode_eco to CyanAccent
+                        TrackingMode.PAUSED_STILL -> R.string.gps_mode_idle to GoldAccent
+                        TrackingMode.OFF -> R.string.gps_mode_off to MutedSlate
                     }
+                    val gpsLabel = stringResource(gpsLabelRes)
+                    val gpsContentDesc = stringResource(R.string.cd_toggle_gps, gpsLabel)
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xD90A0D10))
-                            .clickable(onClick = onToggleTracking)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 32.dp)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = gpsContentDesc
+                            }
+                            .clickable(onClick = onToggleTracking),
                     ) {
-                        Text(
-                            text = gpsLabel,
-                            color = gpsColor,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xD90A0D10))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = gpsLabel,
+                                color = gpsColor,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
 
                 state.activeRoute?.let { route ->
                     val meters = route.totalDistanceMeters.roundToInt()
                     val distText = if (meters >= 1000) {
-                        String.format(Locale.US, "%.1f km", meters / 1000.0)
+                        stringResource(R.string.distance_km, meters / 1000.0)
                     } else {
-                        "$meters m"
+                        stringResource(R.string.distance_m, meters)
                     }
-                    val prefix = if (route.isStreetRouted) "→" else "~"
+                    val routeLabel = if (route.isStreetRouted) {
+                        stringResource(R.string.route_chip_street, distText)
+                    } else {
+                        stringResource(R.string.route_chip_direct, distText)
+                    }
+                    val routeContentDesc = stringResource(R.string.cd_clear_route, distText)
                     Box(
+                        contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xD90A0D10))
-                            .clickable(onClick = onTogglePinNearest)
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 32.dp)
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = routeContentDesc
+                            }
+                            .clickable(onClick = onTogglePinNearest),
                     ) {
-                        Text(
-                            text = "$prefix $distText",
-                            color = CyanAccent,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xD90A0D10))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = routeLabel,
+                                color = CyanAccent,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 }
             }
@@ -178,7 +240,7 @@ fun MinimapScreen(
                         .padding(horizontal = 7.dp, vertical = 2.dp),
                 ) {
                     Text(
-                        text = "Calibrate compass (∞)",
+                        text = stringResource(R.string.compass_calibrate_hint),
                         color = GoldAccent,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Medium,
@@ -205,7 +267,7 @@ fun MinimapScreen(
                         .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     Text(
-                        text = "DISCOVERED",
+                        text = stringResource(R.string.banner_discovered),
                         color = GoldAccent,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
@@ -233,26 +295,41 @@ fun MinimapScreen(
 
         // Bottom compact control pills (Orientation, Pin Interested '?', Sim Walk)
         Row(
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 14.dp),
+                .padding(bottom = 8.dp),
         ) {
+            val orientationLabel = stringResource(
+                if (state.headingUp) R.string.pill_heading_up else R.string.pill_north_up
+            )
             CompactPill(
-                label = if (state.headingUp) "HDG" else "N-UP",
+                label = orientationLabel,
+                contentDesc = stringResource(R.string.cd_toggle_orientation, orientationLabel),
                 highlighted = state.headingUp,
                 highlightColor = GoldAccent,
                 onClick = onToggleHeadingUp,
             )
             CompactPill(
-                label = if (state.interestedPoiId != null) "CLR ?" else "GO ?",
+                label = stringResource(
+                    if (state.interestedPoiId != null) R.string.pill_clear_poi else R.string.pill_pin_poi
+                ),
+                contentDesc = stringResource(
+                    if (state.interestedPoiId != null) R.string.cd_clear_pinned_action
+                    else R.string.cd_pin_nearest_action
+                ),
                 highlighted = state.interestedPoiId != null,
                 highlightColor = CyanAccent,
                 onClick = onTogglePinNearest,
             )
             CompactPill(
-                label = if (state.isSimWalking) "STOP" else "SIM",
+                label = stringResource(
+                    if (state.isSimWalking) R.string.pill_sim_stop else R.string.pill_sim_start
+                ),
+                contentDesc = stringResource(
+                    if (state.isSimWalking) R.string.cd_sim_stop else R.string.cd_sim_start
+                ),
                 highlighted = state.isSimWalking,
                 highlightColor = GoldAccent,
                 onClick = onToggleSimWalk,
@@ -262,11 +339,13 @@ fun MinimapScreen(
         // Permission prompt overlay if precise GPS hasn't been granted yet (can still use SIM)
         if (!hasLocationPermission && !state.isSimWalking) {
             val useSettings = permissionPermanentlyDenied || hasApproximateOnly
-            val promptMessage = when {
-                hasApproximateOnly -> "Precise GPS needed to clear fog of war"
-                permissionPermanentlyDenied -> "Enable Precise Location in Settings"
-                else -> "Allow GPS to clear fog of war"
-            }
+            val promptMessage = stringResource(
+                when {
+                    hasApproximateOnly -> R.string.perm_precise_needed
+                    permissionPermanentlyDenied -> R.string.perm_enable_in_settings
+                    else -> R.string.perm_allow_gps
+                }
+            )
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -292,17 +371,26 @@ fun MinimapScreen(
                         ),
                     ) {
                         Text(
-                            text = if (useSettings) "Settings" else "Grant",
+                            text = stringResource(
+                                if (useSettings) R.string.action_settings else R.string.action_grant
+                            ),
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                    Text(
-                        text = "Or try Sim Walk",
-                        color = MutedSlate,
-                        fontSize = 11.sp,
-                        modifier = Modifier.clickable(onClick = onToggleSimWalk),
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+                            .semantics { role = Role.Button }
+                            .clickable(onClick = onToggleSimWalk),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.action_try_sim_walk),
+                            color = MutedSlate,
+                            fontSize = 11.sp,
+                        )
+                    }
                 }
             }
         }
@@ -322,21 +410,25 @@ fun MinimapScreen(
                     modifier = Modifier.padding(horizontal = 24.dp),
                 ) {
                     Text(
-                        text = "Reset fog & all discoveries?",
+                        text = stringResource(R.string.reset_confirm_title),
                         color = Color.White,
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val cancelLabel = stringResource(R.string.action_cancel)
+                        val resetLabel = stringResource(R.string.action_reset)
                         CompactPill(
-                            label = "Cancel",
+                            label = cancelLabel,
+                            contentDesc = cancelLabel,
                             highlighted = false,
                             highlightColor = MutedSlate,
                             onClick = { showResetConfirm = false },
                         )
                         CompactPill(
-                            label = "Reset",
+                            label = resetLabel,
+                            contentDesc = resetLabel,
                             highlighted = true,
                             highlightColor = DangerRed,
                             onClick = {
@@ -354,22 +446,34 @@ fun MinimapScreen(
 @Composable
 private fun CompactPill(
     label: String,
+    contentDesc: String,
     highlighted: Boolean,
     highlightColor: Color,
     onClick: () -> Unit,
 ) {
+    // Generous 48x36dp outer hit target while keeping a sleek visual pill for round watch bezels (P5)
     Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (highlighted) highlightColor else PillBg)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .defaultMinSize(minWidth = 48.dp, minHeight = 36.dp)
+            .semantics {
+                role = Role.Button
+                contentDescription = contentDesc
+            }
+            .clickable(onClick = onClick),
     ) {
-        Text(
-            text = label,
-            color = if (highlighted) Color.Black else Color(0xFFCBD5E1),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-        )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (highlighted) highlightColor else PillBg)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+        ) {
+            Text(
+                text = label,
+                color = if (highlighted) Color.Black else Color(0xFFCBD5E1),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        }
     }
 }

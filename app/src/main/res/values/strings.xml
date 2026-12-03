@@ -9,4 +9,50 @@
     <string name="tracking_action_stop">Stop</string>
     <string name="ongoing_status_template">Exploring</string>
     <string name="ongoing_status_paused">Paused</string>
+
+    <!-- Interactive HUD & Accessibility -->
+    <string name="hud_progress_zoom">\? %1$d/%2$d · Z%3$.1f</string>
+    <string name="cd_progress_pill">%1$d of %2$d landmarks discovered, zoom %3$.1f. Long press to reset progress.</string>
+    <string name="gps_mode_live">● GPS</string>
+    <string name="gps_mode_eco">● ECO</string>
+    <string name="gps_mode_idle">● IDLE</string>
+    <string name="gps_mode_off">GPS OFF</string>
+    <string name="cd_toggle_gps">GPS status %1$s. Tap to toggle location tracking.</string>
+    <string name="distance_km">%1$.1f km</string>
+    <string name="distance_m">%1$d m</string>
+    <string name="route_chip_street">→ %1$s</string>
+    <string name="route_chip_direct">~ %1$s</string>
+    <string name="cd_clear_route">Walking target %1$s away. Tap to clear route.</string>
+    <string name="compass_calibrate_hint">Calibrate compass (∞)</string>
+    <string name="banner_discovered">DISCOVERED</string>
+    <string name="pill_heading_up">HDG</string>
+    <string name="pill_north_up">N-UP</string>
+    <string name="cd_toggle_orientation">Map orientation %1$s. Tap to switch.</string>
+    <string name="pill_clear_poi">CLR ?</string>
+    <string name="pill_pin_poi">GO ?</string>
+    <string name="cd_pin_nearest_action">Pin nearest undiscovered landmark</string>
+    <string name="cd_clear_pinned_action">Clear pinned landmark route</string>
+    <string name="pill_sim_stop">STOP</string>
+    <string name="pill_sim_start">SIM</string>
+    <string name="cd_sim_stop">Stop simulated walk</string>
+    <string name="cd_sim_start">Start simulated walk</string>
+    <string name="perm_precise_needed">Precise GPS needed to clear fog of war</string>
+    <string name="perm_enable_in_settings">Enable Precise Location in Settings</string>
+    <string name="perm_allow_gps">Allow GPS to clear fog of war</string>
+    <string name="action_settings">Settings</string>
+    <string name="action_grant">Grant</string>
+    <string name="action_try_sim_walk">Or try Sim Walk</string>
+    <string name="reset_confirm_title">Reset fog &amp; all discoveries?</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_reset">Reset</string>
+    <string name="cd_minimap_canvas_nearest">Minimap, nearest undiscovered landmark %1$s, %2$d meters away</string>
+    <string name="cd_minimap_canvas_empty">Minimap</string>
+
+    <!-- Always-On Ambient Mode -->
+    <string name="ambient_route_distance">→  %1$s</string>
+    <string name="ambient_nearest_distance">\?  %1$s</string>
+    <string name="ambient_north_cardinal">N-UP · %1$s</string>
+    <string name="ambient_all_found">All found</string>
+    <string name="ambient_no_landmarks">No landmarks</string>
+    <string name="ambient_progress_count">%1$d / %2$d</string>
 </resources>
