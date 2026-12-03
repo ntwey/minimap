@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ntwey.minimap.data.CityPackLoader
 import com.ntwey.minimap.data.db.AppDatabase
+import com.ntwey.minimap.data.db.MinimapDao
 import com.ntwey.minimap.data.db.PoiEntity
 import com.ntwey.minimap.data.db.VisitedCellEntity
 import com.ntwey.minimap.data.routing.LatLon
@@ -20,6 +21,9 @@ import com.ntwey.minimap.location.FogDiscoveryEngine
 import com.ntwey.minimap.location.SimFogStore
 import com.ntwey.minimap.location.TrackingMode
 import com.ntwey.minimap.location.TrackingStateBus
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -29,6 +33,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -72,39 +78,85 @@ data class MinimapUiState(
     }
 }
 
-class MinimapViewModel(application: Application) : AndroidViewModel(application) {
+internal interface CityPackDataSource {
+    fun computePackSignature(): String
+    fun countMbtilesFiles(): Int
+    suspend fun openTilePack(
+        preferredLat: Double? = null,
+        preferredLon: Double? = null,
+    ): CityPackLoader.OpenedTilePack
+    suspend fun importPois(pack: CityPackLoader.OpenedTilePack): Int
+    suspend fun loadWalkGraph(walkGraphFile: File?): WalkGraph?
+}
 
-    private val db = AppDatabase.getInstance(application)
-    private val dao = db.minimapDao()
-    private val cityPackLoader = CityPackLoader(application, dao)
+private class AndroidCityPackDataSource(
+    private val cityPackLoader: CityPackLoader,
+) : CityPackDataSource {
+    override fun computePackSignature(): String {
+        val files = cityPackLoader.mapsDirectory().listFiles()?.sortedBy { it.name }.orEmpty()
+        return files.joinToString("|") { "${it.name}:${it.length()}:${it.lastModified()}" }
+    }
 
+    override fun countMbtilesFiles(): Int {
+        return cityPackLoader.mapsDirectory().listFiles { f ->
+            f.isFile && f.extension.equals("mbtiles", ignoreCase = true)
+        }?.size ?: 0
+    }
+
+    override suspend fun openTilePack(
+        preferredLat: Double?,
+        preferredLon: Double?,
+    ): CityPackLoader.OpenedTilePack = cityPackLoader.openTilePack(preferredLat, preferredLon)
+
+    override suspend fun importPois(pack: CityPackLoader.OpenedTilePack): Int =
+        cityPackLoader.importPois(pack)
+
+    override suspend fun loadWalkGraph(walkGraphFile: File?): WalkGraph? =
+        cityPackLoader.loadWalkGraph(walkGraphFile)
+}
+
+/**
+ * Main-thread-confined state & job coordinator for the minimap screen.
+ *
+ * Threading invariant (fixes B1):
+ * - Every mutable field and [Job] handle is read and written exclusively on [scope]'s dispatcher
+ *   (Main in production, `TestDispatcher` in unit tests).
+ * - Heavy disk I/O and CPU-bound routing/fog work hop to [ioDispatcher] / [defaultDispatcher] via
+ *   `withContext(...)` and return results to [scope] before mutating controller state.
+ */
+internal class MinimapController(
+    private val scope: CoroutineScope,
+    private val dao: MinimapDao,
+    private val packSource: CityPackDataSource,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val onShortTickHaptic: () -> Unit = {},
+    private val onDiscoveryHaptic: () -> Unit = {},
+) {
     private val _uiState = MutableStateFlow(MinimapUiState())
     val uiState: StateFlow<MinimapUiState> = _uiState.asStateFlow()
 
     private val _tileReader = MutableStateFlow<MBTilesReader?>(null)
     val tileReader: StateFlow<MBTilesReader?> = _tileReader.asStateFlow()
 
-    @Volatile
+    // All mutable fields below are confined strictly to `scope` (Main thread).
     private var walkGraph: WalkGraph? = null
-
-    @Volatile
     private var simFogStore: SimFogStore? = null
-
-    @Volatile
     private var dbPois: List<PoiEntity> = emptyList()
-
-    @Volatile
     private var activeCitySlug: String? = null
-
-    @Volatile
     private var activeBounds: MBTilesReader.Bounds? = null
-
     private var packInitialLat: Double = CityPackLoader.DEFAULT_LAT
     private var packInitialLon: Double = CityPackLoader.DEFAULT_LON
     private var hasLoadedInitialPack: Boolean = false
-
-    @Volatile
     private var lastPackSignature: String? = null
+    private var lastPackCheckLat: Double? = null
+    private var lastPackCheckLon: Double? = null
+    private var lastRoutedPoiId: String? = null
+    private var lastRoutedLat: Double = Double.NaN
+    private var lastRoutedLon: Double = Double.NaN
+
+    private var signatureCheckJob: Job? = null
+    private var packSwitchCheckJob: Job? = null
     private var loadPackJob: Job? = null
     private var walkGraphJob: Job? = null
     private var simWalkJob: Job? = null
@@ -122,40 +174,50 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
      * `files/maps/` changed since last load (e.g. after `adb push`).
      */
     fun reloadCityPackIfChanged() {
-        if (loadPackJob?.isActive == true) return
-        viewModelScope.launch(Dispatchers.IO) {
-            val sig = computePackSignature()
-            if (sig != lastPackSignature) {
+        if (loadPackJob?.isActive == true || signatureCheckJob?.isActive == true) return
+        signatureCheckJob = scope.launch {
+            val sig = withContext(ioDispatcher) { packSource.computePackSignature() }
+            if (sig != lastPackSignature && loadPackJob?.isActive != true) {
                 val fix = TrackingStateBus.latestFix.value
-                loadCityPack(preferredLat = fix?.lat, preferredLon = fix?.lon)
+                loadCityPack(
+                    preferredLat = fix?.lat,
+                    preferredLon = fix?.lon,
+                    precomputedSignature = sig,
+                )
             }
         }
-    }
-
-    private fun computePackSignature(): String {
-        val files = cityPackLoader.mapsDirectory().listFiles()?.sortedBy { it.name }.orEmpty()
-        return files.joinToString("|") { "${it.name}:${it.length()}:${it.lastModified()}" }
     }
 
     private fun loadCityPack(
         preferredLat: Double? = null,
         preferredLon: Double? = null,
+        precomputedSignature: String? = null,
     ) {
         loadPackJob?.cancel()
         walkGraphJob?.cancel()
-        loadPackJob = viewModelScope.launch {
-            lastPackSignature = computePackSignature()
+        loadPackJob = scope.launch {
+            lastPackSignature = precomputedSignature
+                ?: withContext(ioDispatcher) { packSource.computePackSignature() }
 
             // Stage 1: Open .mbtiles immediately so offline map tiles appear right away
-            val pack = cityPackLoader.openTilePack(
-                preferredLat = preferredLat,
-                preferredLon = preferredLon,
-            )
+            var openedReader: MBTilesReader? = null
+            val pack = try {
+                withContext(ioDispatcher) {
+                    packSource.openTilePack(
+                        preferredLat = preferredLat,
+                        preferredLon = preferredLon,
+                    ).also { openedReader = it.reader }
+                }
+            } catch (cancelled: CancellationException) {
+                openedReader?.close()
+                throw cancelled
+            }
+
             val previousReader = _tileReader.value
             _tileReader.value = pack.reader
             previousReader?.close()
             walkGraph = null
-            lastRoutedPoiId = null
+            clearRouteTrackingState()
             activeCitySlug = pack.activeCitySlug
             activeBounds = pack.activeBounds
             packInitialLat = pack.initialLat
@@ -189,15 +251,17 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             refreshVisibleFogCells()
 
             // Stage 2: Import '?' POIs right after tiles are ready
-            cityPackLoader.importPois(pack)
+            withContext(ioDispatcher) { packSource.importPois(pack) }
 
             // Stage 3: Parse pedestrian walk graph asynchronously in background (never blocks tiles/POIs)
             val graphFile = pack.walkGraphFile
             if (graphFile != null) {
-                walkGraphJob = viewModelScope.launch {
-                    val loadedGraph = cityPackLoader.loadWalkGraph(graphFile)
+                walkGraphJob = scope.launch {
+                    val loadedGraph = withContext(defaultDispatcher) {
+                        packSource.loadWalkGraph(graphFile)
+                    }
                     walkGraph = loadedGraph
-                    lastRoutedPoiId = null
+                    clearRouteTrackingState()
                     _uiState.update { it.copy(hasWalkGraph = loadedGraph != null) }
                     if (loadedGraph != null) {
                         recomputeActiveRoute(forceFull = true)
@@ -210,26 +274,26 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun observeDatabaseAndTracking() {
-        viewModelScope.launch {
+        scope.launch {
             dao.observeAllPois().collect { pois ->
                 dbPois = pois
                 publishPoisWithSimOverlay(pois)
             }
         }
 
-        viewModelScope.launch {
+        scope.launch {
             dao.observeVisitedCellCount().collect {
                 refreshVisibleFogCells()
             }
         }
 
-        viewModelScope.launch {
+        scope.launch {
             TrackingStateBus.mode.collect { mode ->
                 _uiState.update { it.copy(trackingMode = mode) }
             }
         }
 
-        viewModelScope.launch {
+        scope.launch {
             TrackingStateBus.latestFix.collect { fix ->
                 if (fix != null && !_uiState.value.isSimWalking) {
                     val hadFix = _uiState.value.hasGpsFix
@@ -251,15 +315,12 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             }
         }
 
-        viewModelScope.launch {
+        scope.launch {
             TrackingStateBus.discoveries.collect { poi ->
                 showDiscoveryBanner(poi)
             }
         }
     }
-
-    private var lastPackCheckLat: Double? = null
-    private var lastPackCheckLon: Double? = null
 
     private fun maybeSwitchCityPackForLocation(lat: Double, lon: Double) {
         val prevLat = lastPackCheckLat
@@ -269,12 +330,11 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         ) {
             return
         }
+        if (packSwitchCheckJob?.isActive == true) return
         lastPackCheckLat = lat
         lastPackCheckLon = lon
-        viewModelScope.launch(Dispatchers.IO) {
-            val mbtilesCount = cityPackLoader.mapsDirectory().listFiles { f ->
-                f.isFile && f.extension.equals("mbtiles", ignoreCase = true)
-            }?.size ?: 0
+        packSwitchCheckJob = scope.launch {
+            val mbtilesCount = withContext(ioDispatcher) { packSource.countMbtilesFiles() }
             if (mbtilesCount > 1) {
                 loadCityPack(preferredLat = lat, preferredLon = lon)
             }
@@ -320,6 +380,10 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             val stillUndiscovered = state.interestedPoiId?.let { id ->
                 effectivePois.any { it.id == id && !it.discovered }
             } ?: false
+            if (!stillUndiscovered && state.interestedPoiId != null) {
+                routeJob?.cancel()
+                clearRouteTrackingState()
+            }
             state.copy(
                 pois = effectivePois,
                 interestedPoiId = if (stillUndiscovered) state.interestedPoiId else null,
@@ -334,9 +398,16 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         simWalkJob?.cancel()
         simWalkJob = null
         simFogStore = null
-        viewModelScope.launch(Dispatchers.IO) {
-            dao.resetProgress()
+        routeJob?.cancel()
+        fogQueryJob?.cancel()
+        bannerDismissJob?.cancel()
+        clearRouteTrackingState()
+        publishPoisWithSimOverlay(dbPois)
+
+        scope.launch {
+            withContext(ioDispatcher) { dao.resetProgress() }
             TrackingStateBus.emitProgressReset()
+            publishPoisWithSimOverlay(dbPois)
             _uiState.update { state ->
                 state.copy(
                     isSimWalking = false,
@@ -349,7 +420,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             }
             refreshVisibleFogCells()
         }
-        triggerShortTickHaptic()
+        onShortTickHaptic()
     }
 
     fun updateAzimuth(degrees: Float) {
@@ -379,6 +450,8 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         val current = _uiState.value
         val target = current.pois.firstOrNull { it.id == poiId && !it.discovered }
         if (current.interestedPoiId == poiId || target == null) {
+            routeJob?.cancel()
+            clearRouteTrackingState()
             _uiState.update {
                 it.copy(
                     interestedPoiId = null,
@@ -386,12 +459,12 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                     nextStepBearingDegrees = null,
                 )
             }
-            triggerShortTickHaptic()
+            onShortTickHaptic()
             return
         }
 
         _uiState.update { it.copy(interestedPoiId = target.id) }
-        triggerShortTickHaptic()
+        onShortTickHaptic()
         recomputeActiveRoute()
     }
 
@@ -401,6 +474,8 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     fun togglePinNearestPoi() {
         val state = _uiState.value
         if (state.interestedPoiId != null) {
+            routeJob?.cancel()
+            clearRouteTrackingState()
             _uiState.update {
                 it.copy(
                     interestedPoiId = null,
@@ -408,19 +483,21 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
                     nextStepBearingDegrees = null,
                 )
             }
-            triggerShortTickHaptic()
+            onShortTickHaptic()
             return
         }
 
         val nearest = state.nearestUndiscovered?.first ?: return
         _uiState.update { it.copy(interestedPoiId = nearest.id) }
-        triggerShortTickHaptic()
+        onShortTickHaptic()
         recomputeActiveRoute()
     }
 
-    private var lastRoutedPoiId: String? = null
-    private var lastRoutedLat: Double = Double.NaN
-    private var lastRoutedLon: Double = Double.NaN
+    private fun clearRouteTrackingState() {
+        lastRoutedPoiId = null
+        lastRoutedLat = Double.NaN
+        lastRoutedLon = Double.NaN
+    }
 
     private fun recomputeActiveRoute(forceFull: Boolean = false) {
         val state = _uiState.value
@@ -439,6 +516,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             val movedMeters = MercatorMath.haversineMeters(lastRoutedLat, lastRoutedLon, start.lat, start.lon)
             val offRouteMeters = WalkRouter.distanceToRouteMeters(start, existing)
             if (offRouteMeters <= OFF_ROUTE_REROUTE_M && movedMeters <= PERIODIC_REROUTE_M) {
+                routeJob?.cancel()
                 val advanced = WalkRouter.advanceRouteFrom(start, existing)
                 val bearing = WalkRouter.nextGuidanceBearing(start, advanced)
                 _uiState.update { current ->
@@ -453,33 +531,30 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val graphSnapshot = walkGraph
+        val targetId = target.id
         routeJob?.cancel()
-        routeJob = viewModelScope.launch(Dispatchers.Default) {
-            val route = WalkRouter.findRoute(
-                graph = graphSnapshot,
-                start = start,
-                goal = goal,
-                isCancelled = { !isActive },
-            )
-            if (!isActive) return@launch
-            val bearing = WalkRouter.nextGuidanceBearing(start, route)
-            lastRoutedPoiId = target.id
+        routeJob = scope.launch {
+            val (route, bearing) = withContext(defaultDispatcher) {
+                val computed = WalkRouter.findRoute(
+                    graph = graphSnapshot,
+                    start = start,
+                    goal = goal,
+                    isCancelled = { !isActive },
+                )
+                computed to WalkRouter.nextGuidanceBearing(start, computed)
+            }
+            if (_uiState.value.interestedPoiId != targetId) return@launch
+            lastRoutedPoiId = targetId
             lastRoutedLat = start.lat
             lastRoutedLon = start.lon
             _uiState.update { current ->
-                if (current.interestedPoiId != target.id) current
+                if (current.interestedPoiId != targetId) current
                 else current.copy(
                     activeRoute = route,
                     nextStepBearingDegrees = bearing,
                 )
             }
         }
-    }
-
-    companion object {
-        private const val OFF_ROUTE_REROUTE_M = 25.0
-        private const val PERIODIC_REROUTE_M = 50.0
-        private const val MAX_RENDERED_FOG_CELLS = 1500
     }
 
     /**
@@ -515,10 +590,10 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         simFogStore = ephemeralStore
 
         _uiState.update { it.copy(isSimWalking = true) }
-        simWalkJob = viewModelScope.launch(Dispatchers.Default) {
+        simWalkJob = scope.launch {
             var angleRad = 0.0
             var simClockMs = System.currentTimeMillis()
-            while (isActive) {
+            while (isActive && simFogStore === ephemeralStore) {
                 val state = _uiState.value
                 val routeBearing = state.nextStepBearingDegrees
                 val target = state.interestedPoi ?: state.nearestUndiscovered?.first
@@ -544,10 +619,15 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
 
                 simClockMs += 10_000L
                 _uiState.update { it.copy(lat = stepLat, lon = stepLon) }
-                val step = ephemeralEngine.onPositionUpdate(stepLat, stepLon, simClockMs)
+
+                val step = withContext(defaultDispatcher) {
+                    ephemeralEngine.onPositionUpdate(stepLat, stepLon, simClockMs)
+                }
+                if (simFogStore !== ephemeralStore) break
+
                 if (step.newlyDiscoveredPois.isNotEmpty()) {
                     publishPoisWithSimOverlay(dbPois)
-                    triggerDiscoveryHaptic()
+                    onDiscoveryHaptic()
                     step.newlyDiscoveredPois.forEach { showDiscoveryBanner(it) }
                 }
                 refreshVisibleFogCells()
@@ -559,43 +639,49 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
 
     private fun refreshVisibleFogCells() {
         val state = _uiState.value
-        val activeSimStore = simFogStore
+        val snapLat = state.lat
+        val snapLon = state.lon
+        val snapZoom = state.zoom
+        val simSnapshot = simFogStore?.cells?.toList()
+
         fogQueryJob?.cancel()
-        fogQueryJob = viewModelScope.launch(Dispatchers.IO) {
-            val halfSpanMeters =
-                MercatorMath.metersPerPixel(state.lat, state.zoom.toDouble()) * 360.0 +
-                    FogConfig.REVEAL_RADIUS_METERS
-            val dLat = halfSpanMeters / 111_320.0
-            val cosLat = cos(Math.toRadians(state.lat)).coerceAtLeast(0.1)
-            val dLon = dLat / cosLat
+        fogQueryJob = scope.launch {
+            val displayCells = withContext(ioDispatcher) {
+                val halfSpanMeters =
+                    MercatorMath.metersPerPixel(snapLat, snapZoom.toDouble()) * 360.0 +
+                        FogConfig.REVEAL_RADIUS_METERS
+                val dLat = halfSpanMeters / 111_320.0
+                val cosLat = cos(Math.toRadians(snapLat)).coerceAtLeast(0.1)
+                val dLon = dLat / cosLat
 
-            val nw = MercatorMath.latLonToFogCell(state.lat + dLat, state.lon - dLon)
-            val se = MercatorMath.latLonToFogCell(state.lat - dLat, state.lon + dLon)
-            val minGx = minOf(nw.gx, se.gx)
-            val maxGx = maxOf(nw.gx, se.gx)
-            val minGy = minOf(nw.gy, se.gy)
-            val maxGy = maxOf(nw.gy, se.gy)
+                val nw = MercatorMath.latLonToFogCell(snapLat + dLat, snapLon - dLon)
+                val se = MercatorMath.latLonToFogCell(snapLat - dLat, snapLon + dLon)
+                val minGx = minOf(nw.gx, se.gx)
+                val maxGx = maxOf(nw.gx, se.gx)
+                val minGy = minOf(nw.gy, se.gy)
+                val maxGy = maxOf(nw.gy, se.gy)
 
-            val dbCells = dao.getVisitedCellsInBox(
-                minGx = minGx,
-                maxGx = maxGx,
-                minGy = minGy,
-                maxGy = maxGy,
-            )
+                val dbCells = dao.getVisitedCellsInBox(
+                    minGx = minGx,
+                    maxGx = maxGx,
+                    minGy = minGy,
+                    maxGy = maxGy,
+                )
 
-            val combined = if (activeSimStore == null) {
-                dbCells
-            } else {
-                val merged = LinkedHashSet<VisitedCellEntity>(dbCells.size + activeSimStore.cells.size)
-                merged.addAll(dbCells)
-                for (cell in activeSimStore.cells) {
-                    if (cell.gx in minGx..maxGx && cell.gy in minGy..maxGy) {
-                        merged.add(cell)
+                val combined = if (simSnapshot.isNullOrEmpty()) {
+                    dbCells
+                } else {
+                    val merged = LinkedHashSet<VisitedCellEntity>(dbCells.size + simSnapshot.size)
+                    merged.addAll(dbCells)
+                    for (cell in simSnapshot) {
+                        if (cell.gx in minGx..maxGx && cell.gy in minGy..maxGy) {
+                            merged.add(cell)
+                        }
                     }
+                    merged.toList()
                 }
-                merged.toList()
+                coarsenFogCells(combined, snapZoom)
             }
-            val displayCells = coarsenFogCells(combined, state.zoom)
             _uiState.update { it.copy(visibleFogCells = displayCells) }
         }
     }
@@ -636,7 +722,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     private fun showDiscoveryBanner(poi: PoiEntity) {
         _uiState.update { it.copy(activeDiscovery = poi) }
         bannerDismissJob?.cancel()
-        bannerDismissJob = viewModelScope.launch {
+        bannerDismissJob = scope.launch {
             delay(4_500L)
             _uiState.update { current ->
                 if (current.activeDiscovery?.id == poi.id) current.copy(activeDiscovery = null)
@@ -644,6 +730,53 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
             }
         }
     }
+
+    fun close() {
+        signatureCheckJob?.cancel()
+        packSwitchCheckJob?.cancel()
+        loadPackJob?.cancel()
+        walkGraphJob?.cancel()
+        simWalkJob?.cancel()
+        routeJob?.cancel()
+        fogQueryJob?.cancel()
+        bannerDismissJob?.cancel()
+        _tileReader.value?.close()
+        _tileReader.value = null
+    }
+
+    companion object {
+        private const val OFF_ROUTE_REROUTE_M = 25.0
+        private const val PERIODIC_REROUTE_M = 50.0
+        private const val MAX_RENDERED_FOG_CELLS = 1500
+    }
+}
+
+class MinimapViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val db = AppDatabase.getInstance(application)
+    private val dao = db.minimapDao()
+    private val cityPackLoader = CityPackLoader(application, dao)
+
+    private val controller = MinimapController(
+        scope = viewModelScope,
+        dao = dao,
+        packSource = AndroidCityPackDataSource(cityPackLoader),
+        onShortTickHaptic = ::triggerShortTickHaptic,
+        onDiscoveryHaptic = ::triggerDiscoveryHaptic,
+    )
+
+    val uiState: StateFlow<MinimapUiState> = controller.uiState
+    val tileReader: StateFlow<MBTilesReader?> = controller.tileReader
+
+    fun reloadCityPackIfChanged() = controller.reloadCityPackIfChanged()
+    fun resetProgress() = controller.resetProgress()
+    fun updateAzimuth(degrees: Float) = controller.updateAzimuth(degrees)
+    fun updateCompassCalibration(needsCalibration: Boolean) = controller.updateCompassCalibration(needsCalibration)
+    fun adjustZoom(delta: Float) = controller.adjustZoom(delta)
+    fun toggleHeadingUp() = controller.toggleHeadingUp()
+    fun toggleInterestedPoi(poiId: String) = controller.toggleInterestedPoi(poiId)
+    fun togglePinNearestPoi() = controller.togglePinNearestPoi()
+    fun toggleSimWalk() = controller.toggleSimWalk()
 
     private fun triggerShortTickHaptic() {
         val vm = getApplication<Application>().getSystemService(VibratorManager::class.java) ?: return
@@ -658,14 +791,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
-        loadPackJob?.cancel()
-        walkGraphJob?.cancel()
-        simWalkJob?.cancel()
-        routeJob?.cancel()
-        fogQueryJob?.cancel()
-        bannerDismissJob?.cancel()
-        _tileReader.value?.close()
-        _tileReader.value = null
+        controller.close()
         super.onCleared()
     }
 }
