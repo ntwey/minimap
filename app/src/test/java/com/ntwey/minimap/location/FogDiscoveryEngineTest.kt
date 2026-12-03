@@ -2,6 +2,7 @@ package com.ntwey.minimap.location
 
 import com.ntwey.minimap.data.db.PoiEntity
 import com.ntwey.minimap.data.db.VisitedCellEntity
+import com.ntwey.minimap.data.tiles.MercatorMath
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -11,11 +12,21 @@ class FogDiscoveryEngineTest {
 
     private class FakeFogStore(
         initialPois: List<PoiEntity> = emptyList(),
+        initialCells: List<VisitedCellEntity> = emptyList(),
     ) : FogStore {
-        val savedCells = mutableListOf<VisitedCellEntity>()
+        val savedCells = LinkedHashSet<VisitedCellEntity>(initialCells)
         val pois = initialPois.associateBy { it.id }.toMutableMap()
+        var boxQueryCount = 0
 
-        override suspend fun loadAllVisitedCells(): List<VisitedCellEntity> = savedCells.toList()
+        override suspend fun loadVisitedCellsInBox(
+            minGx: Int,
+            maxGx: Int,
+            minGy: Int,
+            maxGy: Int,
+        ): List<VisitedCellEntity> {
+            boxQueryCount++
+            return savedCells.filter { it.gx in minGx..maxGx && it.gy in minGy..maxGy }
+        }
 
         override suspend fun saveVisitedCells(cells: List<VisitedCellEntity>) {
             savedCells.addAll(cells)
@@ -40,6 +51,7 @@ class FogDiscoveryEngineTest {
         assertEquals(1, first.newCells.size)
         assertTrue(second.newCells.isEmpty())
         assertEquals(1, store.savedCells.size)
+        assertEquals(1, store.boxQueryCount)
     }
 
     @Test
@@ -163,5 +175,28 @@ class FogDiscoveryEngineTest {
         // Same 120 m covered in 6 s (~20 m/s) -> vehicle, should NOT discover midpoint landmark
         val s2 = engine.onPositionUpdate(46.94854, 7.44740, timestampMs = t0 + 6_000L)
         assertTrue(s2.newlyDiscoveredPois.isEmpty())
+    }
+
+    @Test
+    fun loadsOnlyLocalSpatialWindowAndSlidesCleanlyAcrossCities() = runTest {
+        // Seed 5,000 distant cells in Zurich while walking in Bern -> cache must NOT load Zurich cells
+        val zurichOrigin = MercatorMath.latLonToFogCell(47.3729, 8.5408)
+        val distantCells = (0 until 5_000).map { i ->
+            VisitedCellEntity(zurichOrigin.gx + (i % 100), zurichOrigin.gy + (i / 100))
+        }
+        val bernStart = MercatorMath.latLonToFogCell(46.9480, 7.4474)
+        val store = FakeFogStore(initialCells = distantCells + VisitedCellEntity(bernStart.gx, bernStart.gy))
+        val engine = FogDiscoveryEngine(store = store, cacheHalfWindowCells = 64)
+
+        // Bern fix sees the already-visited Bern cell (0 new cells) and caches only the 1 local cell
+        val bernStep = engine.onPositionUpdate(46.9480, 7.4474, timestampMs = 1_000L)
+        assertTrue(bernStep.newCells.isEmpty())
+        assertEquals(1, engine.cachedCellCountForTest())
+
+        // Travelling to Zurich slides the spatial window and deduplicates against Zurich's saved cells
+        val zurichStep = engine.onPositionUpdate(47.3729, 8.5408, timestampMs = 5_000_000L)
+        assertTrue(zurichStep.newCells.isEmpty())
+        assertTrue(engine.cachedCellCountForTest() <= 5_000)
+        assertEquals(2, store.boxQueryCount)
     }
 }

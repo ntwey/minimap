@@ -21,14 +21,25 @@ object FogConfig {
  * Storage abstraction so [FogDiscoveryEngine] can be unit-tested cleanly without Android/Room.
  */
 interface FogStore {
-    suspend fun loadAllVisitedCells(): List<VisitedCellEntity>
+    suspend fun loadVisitedCellsInBox(
+        minGx: Int,
+        maxGx: Int,
+        minGy: Int,
+        maxGy: Int,
+    ): List<VisitedCellEntity>
     suspend fun saveVisitedCells(cells: List<VisitedCellEntity>)
     suspend fun getUndiscoveredPois(): List<PoiEntity>
     suspend fun markPoiDiscovered(poiId: String, timestamp: Long)
 }
 
 class RoomFogStore(private val dao: MinimapDao) : FogStore {
-    override suspend fun loadAllVisitedCells(): List<VisitedCellEntity> = dao.getAllVisitedCells()
+    override suspend fun loadVisitedCellsInBox(
+        minGx: Int,
+        maxGx: Int,
+        minGy: Int,
+        maxGy: Int,
+    ): List<VisitedCellEntity> = dao.getVisitedCellsInBox(minGx, maxGx, minGy, maxGy)
+
     override suspend fun saveVisitedCells(cells: List<VisitedCellEntity>) = dao.insertVisitedCells(cells)
     override suspend fun getUndiscoveredPois(): List<PoiEntity> = dao.getUndiscoveredPois()
     override suspend fun markPoiDiscovered(poiId: String, timestamp: Long) =
@@ -41,8 +52,59 @@ data class FogStepResult(
 )
 
 /**
+ * Fixed-capacity open-addressed primitive `Long` set (~256 KB flat array, zero boxed `Long` objects).
+ */
+internal class PrimitiveLongSet(capacityPowerOfTwo: Int = DEFAULT_TABLE_CAPACITY) {
+    init {
+        require(capacityPowerOfTwo > 0 && (capacityPowerOfTwo and (capacityPowerOfTwo - 1)) == 0)
+    }
+
+    private val table = LongArray(capacityPowerOfTwo)
+    private val mask = capacityPowerOfTwo - 1
+    private var containsZero = false
+    var size: Int = 0
+        private set
+
+    fun add(key: Long): Boolean {
+        if (key == 0L) {
+            if (containsZero) return false
+            containsZero = true
+            size++
+            return true
+        }
+        var idx = mix64(key) and mask
+        while (true) {
+            val existing = table[idx]
+            if (existing == 0L) {
+                table[idx] = key
+                size++
+                return true
+            }
+            if (existing == key) return false
+            idx = (idx + 1) and mask
+        }
+    }
+
+    fun clear() {
+        table.fill(0L)
+        containsZero = false
+        size = 0
+    }
+
+    companion object {
+        const val DEFAULT_TABLE_CAPACITY = 32_768 // 256 KB flat primitive LongArray
+
+        private fun mix64(k: Long): Int {
+            val h = (k xor (k ushr 32)) * -0x61c8864680b583ebL
+            return (h xor (h ushr 32)).toInt()
+        }
+    }
+}
+
+/**
  * Core fog-of-war & Witcher '?' discovery logic.
- * - Deduplicates visited grid cells in memory to minimize flash/SQLite writes.
+ * - Deduplicates visited grid cells inside a bounded local spatial window (~6.6 km × 6.6 km) using
+ *   an unboxed [PrimitiveLongSet] so RAM stays flat (~256 KB) regardless of multi-city history (fixes B4).
  * - Fills the walking path between sparse GPS fixes (e.g. one fix per 30–60 s while the wrist is
  *   down) so the fog trail has no holes — but only at plausible walking speeds, so tram / car
  *   rides don't paint the map.
@@ -55,23 +117,18 @@ class FogDiscoveryEngine(
     private val maxInterpolationSpeedMps: Double = MAX_WALKING_SPEED_MPS,
     private val maxInterpolationDistanceM: Double = MAX_INTERPOLATION_DISTANCE_M,
     private val maxInterpolationGapMs: Long = MAX_INTERPOLATION_GAP_MS,
+    private val cacheHalfWindowCells: Int = DEFAULT_CACHE_HALF_WINDOW_CELLS,
 ) {
     private data class TrackPoint(val lat: Double, val lon: Double, val timestampMs: Long)
 
     private val mutex = Mutex()
-    private val visitedPacked = HashSet<Long>()
-    private var hydrated = false
+    private val visitedPacked = PrimitiveLongSet()
+    private var windowLoaded = false
+    private var windowMinGx = 0
+    private var windowMaxGx = 0
+    private var windowMinGy = 0
+    private var windowMaxGy = 0
     private var lastPoint: TrackPoint? = null
-
-    suspend fun hydrateIfNeeded() {
-        mutex.withLock {
-            if (hydrated) return
-            for (cell in store.loadAllVisitedCells()) {
-                visitedPacked.add(MercatorMath.GridCell(cell.gx, cell.gy).pack())
-            }
-            hydrated = true
-        }
-    }
 
     /** Forget the previous fix (e.g. after tracking was paused) so no line is drawn across the gap. */
     suspend fun resetTrack() {
@@ -82,9 +139,36 @@ class FogDiscoveryEngine(
     suspend fun clearCache() {
         mutex.withLock {
             visitedPacked.clear()
+            windowLoaded = false
             lastPoint = null
-            hydrated = false
         }
+    }
+
+    internal suspend fun cachedCellCountForTest(): Int = mutex.withLock { visitedPacked.size }
+
+    private suspend fun ensureWindowLocked(centerGx: Int, centerGy: Int) {
+        val margin = (cacheHalfWindowCells / 4).coerceAtLeast(16)
+        val insideSafeMargin = windowLoaded &&
+            visitedPacked.size < MAX_CACHED_CELLS &&
+            centerGx in (windowMinGx + margin)..(windowMaxGx - margin) &&
+            centerGy in (windowMinGy + margin)..(windowMaxGy - margin)
+        if (insideSafeMargin) return
+
+        val minGx = (centerGx - cacheHalfWindowCells).coerceAtLeast(0)
+        val maxGx = (centerGx + cacheHalfWindowCells).coerceAtMost(MercatorMath.FOG_GRID_SIZE - 1)
+        val minGy = (centerGy - cacheHalfWindowCells).coerceAtLeast(0)
+        val maxGy = (centerGy + cacheHalfWindowCells).coerceAtMost(MercatorMath.FOG_GRID_SIZE - 1)
+
+        visitedPacked.clear()
+        for (cell in store.loadVisitedCellsInBox(minGx, maxGx, minGy, maxGy)) {
+            if (visitedPacked.size >= MAX_CACHED_CELLS) break
+            visitedPacked.add(MercatorMath.GridCell(cell.gx, cell.gy).pack())
+        }
+        windowMinGx = minGx
+        windowMaxGx = maxGx
+        windowMinGy = minGy
+        windowMaxGy = maxGy
+        windowLoaded = true
     }
 
     suspend fun onPositionUpdate(
@@ -92,9 +176,10 @@ class FogDiscoveryEngine(
         lon: Double,
         timestampMs: Long = clockMs(),
     ): FogStepResult {
-        hydrateIfNeeded()
-
         return mutex.withLock {
+            val centerCell = MercatorMath.latLonToFogCell(lat, lon)
+            ensureWindowLocked(centerCell.gx, centerCell.gy)
+
             val current = TrackPoint(lat, lon, timestampMs)
             val previous = lastPoint
             val segmentStart = previous?.takeIf { shouldInterpolate(it, current) }
@@ -108,6 +193,9 @@ class FogDiscoveryEngine(
             }
             val newCells = ArrayList<VisitedCellEntity>()
             for ((sLat, sLon) in samples) {
+                if (visitedPacked.size >= MAX_CACHED_CELLS) {
+                    ensureWindowLocked(centerCell.gx, centerCell.gy)
+                }
                 val cell = MercatorMath.latLonToFogCell(sLat, sLon)
                 if (visitedPacked.add(cell.pack())) {
                     newCells.add(VisitedCellEntity(cell.gx, cell.gy))
@@ -165,6 +253,12 @@ class FogDiscoveryEngine(
         /** Gaps longer than this (e.g. GPS paused while stationary) are not interpolated. */
         const val MAX_INTERPOLATION_GAP_MS = 5L * 60L * 1000L
 
+        /** ~512 fog cells (~3.3 km radius = ~6.6 km × 6.6 km local deduplication window). */
+        const val DEFAULT_CACHE_HALF_WINDOW_CELLS = 512
+
+        /** Upper bound on in-memory cached entries (~50% load factor of 32,768-slot PrimitiveLongSet). */
+        internal const val MAX_CACHED_CELLS = 16_384
+
         /** Sample spacing along a segment (fog cells are ~6.5 m at mid latitudes). */
         private const val SAMPLE_STEP_M = 4.0
 
@@ -192,7 +286,7 @@ class FogDiscoveryEngine(
             bLon: Double,
         ): Double {
             val mPerDegLat = 111_320.0
-            val mPerDegLon = 111_320.0 * cos(Math.toRadians(pLat))
+            val mPerDegLon = 111_320.0 * cos(Math.toRadians(pLat)).coerceAtLeast(0.01)
             val ax = (aLon - pLon) * mPerDegLon
             val ay = (aLat - pLat) * mPerDegLat
             val bx = (bLon - pLon) * mPerDegLon

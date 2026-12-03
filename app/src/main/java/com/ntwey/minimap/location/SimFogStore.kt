@@ -6,9 +6,9 @@ import com.ntwey.minimap.data.db.VisitedCellEntity
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Throw-away [FogStore] used by SIM walk: reads real POIs / visited cells from Room but keeps all
- * simulated fog clearing and '?' discoveries in memory only, so indoor testing never pollutes your
- * real exploration progress. Everything is forgotten when SIM is stopped.
+ * Throw-away [FogStore] used by SIM walk: reads real POIs / visited cells in the local bounding box
+ * from Room without loading the entire world table into RAM, and keeps simulated fog clearing and
+ * '?' discoveries in bounded memory only. Everything is forgotten when SIM is stopped.
  */
 class SimFogStore(private val dao: MinimapDao) : FogStore {
 
@@ -18,9 +18,28 @@ class SimFogStore(private val dao: MinimapDao) : FogStore {
     val cells: Set<VisitedCellEntity> get() = simCells
     val discoveredPoiIds: Map<String, Long> get() = simDiscovered
 
-    override suspend fun loadAllVisitedCells(): List<VisitedCellEntity> = dao.getAllVisitedCells()
+    override suspend fun loadVisitedCellsInBox(
+        minGx: Int,
+        maxGx: Int,
+        minGy: Int,
+        maxGy: Int,
+    ): List<VisitedCellEntity> {
+        val dbCells = dao.getVisitedCellsInBox(minGx, maxGx, minGy, maxGy)
+        if (simCells.isEmpty()) return dbCells
+        val merged = LinkedHashSet<VisitedCellEntity>(dbCells.size + minOf(simCells.size, 512))
+        merged.addAll(dbCells)
+        for (cell in simCells) {
+            if (cell.gx in minGx..maxGx && cell.gy in minGy..maxGy) {
+                merged.add(cell)
+            }
+        }
+        return merged.toList()
+    }
 
     override suspend fun saveVisitedCells(cells: List<VisitedCellEntity>) {
+        if (simCells.size >= MAX_SIM_CELLS) {
+            simCells.clear()
+        }
         simCells.addAll(cells)
     }
 
@@ -29,5 +48,9 @@ class SimFogStore(private val dao: MinimapDao) : FogStore {
 
     override suspend fun markPoiDiscovered(poiId: String, timestamp: Long) {
         simDiscovered[poiId] = timestamp
+    }
+
+    companion object {
+        private const val MAX_SIM_CELLS = 16_384
     }
 }
