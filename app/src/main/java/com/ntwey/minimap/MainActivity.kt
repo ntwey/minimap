@@ -28,6 +28,7 @@ import androidx.wear.ambient.AmbientLifecycleObserver
 import androidx.wear.compose.material.MaterialTheme
 import com.ntwey.minimap.location.CompassManager
 import com.ntwey.minimap.location.LocationTrackingService
+import com.ntwey.minimap.location.TrackingPreferences
 import com.ntwey.minimap.location.TrackingStateBus
 import com.ntwey.minimap.ui.MinimapScreen
 import com.ntwey.minimap.ui.MinimapViewModel
@@ -46,7 +47,6 @@ class MainActivity : ComponentActivity() {
     private var hasApproximateOnly by mutableStateOf(false)
     private var permissionPermanentlyDenied by mutableStateOf(false)
     private var isActivityResumed = false
-    private var userPausedTracking = false
     private var lastHapticZoomBucket: Int = -1
 
     private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
@@ -85,7 +85,7 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.ACCESS_FINE_LOCATION,
         )
         if (fineGranted) {
-            userPausedTracking = false
+            TrackingPreferences.setEnabledByUser(this, true)
             LocationTrackingService.start(this)
         }
     }
@@ -120,7 +120,7 @@ class MainActivity : ComponentActivity() {
         }
 
         refreshPermissionFlags()
-        if (hasLocationPermission) {
+        if (hasLocationPermission && TrackingPreferences.isEnabledByUser(this)) {
             LocationTrackingService.start(this)
         }
 
@@ -184,7 +184,10 @@ class MainActivity : ComponentActivity() {
         refreshPermissionFlags()
         syncUiVisibility()
         viewModel.reloadCityPackIfChanged()
-        if (hasLocationPermission && !userPausedTracking && !TrackingStateBus.isTracking.value) {
+        if (hasLocationPermission &&
+            TrackingPreferences.isEnabledByUser(this) &&
+            !TrackingStateBus.isTracking.value
+        ) {
             LocationTrackingService.start(this)
         }
         if (!isAmbient) {
@@ -210,10 +213,10 @@ class MainActivity : ComponentActivity() {
             return
         }
         if (TrackingStateBus.isTracking.value) {
-            userPausedTracking = true
+            TrackingPreferences.setEnabledByUser(this, false)
             LocationTrackingService.stop(this)
         } else {
-            userPausedTracking = false
+            TrackingPreferences.setEnabledByUser(this, true)
             LocationTrackingService.start(this)
         }
     }
