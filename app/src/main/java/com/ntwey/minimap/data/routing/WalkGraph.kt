@@ -183,6 +183,8 @@ class WalkGraph(
             val edgesRange = findArrayBounds(bytes, EDGES_KEY)
                 ?: throw IllegalArgumentException("walk_graph.json missing 'edges' array")
 
+            val scanner = ByteScanner(bytes)
+
             // Pass 1: Scan nodes directly into primitive DoubleArrays
             var cap = 2048
             var lats = DoubleArray(cap)
@@ -191,13 +193,12 @@ class WalkGraph(
             var expectingLat = true
             var pendingLat = 0.0
 
-            var i = nodesRange.first + 1
+            scanner.pos = nodesRange.first + 1
             val nodesEnd = nodesRange.last
-            while (i < nodesEnd) {
-                val b = bytes[i].toInt()
+            while (scanner.pos < nodesEnd) {
+                val b = bytes[scanner.pos].toInt()
                 if ((b in '0'.code..'9'.code) || b == '-'.code || b == '+'.code) {
-                    val value = parseDoubleAt(bytes, i, nodesEnd)
-                    i = lastScanEnd
+                    val value = scanner.parseDouble(nodesEnd)
                     if (expectingLat) {
                         pendingLat = value
                         expectingLat = false
@@ -220,7 +221,7 @@ class WalkGraph(
                         expectingLat = true
                     }
                 } else {
-                    i++
+                    scanner.pos++
                 }
             }
             if (!expectingLat) {
@@ -242,13 +243,12 @@ class WalkGraph(
             var curU = 0
             var curV = 0
 
-            i = edgesRange.first + 1
+            scanner.pos = edgesRange.first + 1
             val edgesEnd = edgesRange.last
-            while (i < edgesEnd) {
-                val b = bytes[i].toInt()
+            while (scanner.pos < edgesEnd) {
+                val b = bytes[scanner.pos].toInt()
                 if ((b in '0'.code..'9'.code) || b == '-'.code || b == '+'.code) {
-                    val value = parseIntAt(bytes, i, edgesEnd)
-                    i = lastScanEnd
+                    val value = scanner.parseInt(edgesEnd)
                     when (fieldIdx) {
                         0 -> {
                             curU = value
@@ -278,7 +278,7 @@ class WalkGraph(
                         }
                     }
                 } else {
-                    i++
+                    scanner.pos++
                 }
             }
 
@@ -316,95 +316,96 @@ class WalkGraph(
             )
         }
 
-        // Thread-local end index avoids allocating a Pair/Result object per scanned number
-        private val scanEndHolder = ThreadLocal<Int>()
-        private var lastScanEnd: Int
-            get() = scanEndHolder.get() ?: 0
-            set(value) = scanEndHolder.set(value)
+        /** Local, zero-boxing ASCII number scanner replacing ThreadLocal<Int> (fixes P9). */
+        private class ByteScanner(private val bytes: ByteArray) {
+            var pos: Int = 0
 
-        private fun parseDoubleAt(bytes: ByteArray, start: Int, limit: Int): Double {
-            var i = start
-            var neg = false
-            if (i < limit && bytes[i] == '-'.code.toByte()) {
-                neg = true
-                i++
-            } else if (i < limit && bytes[i] == '+'.code.toByte()) {
-                i++
-            }
-
-            var intPart = 0.0
-            while (i < limit) {
-                val d = bytes[i].toInt() - '0'.code
-                if (d !in 0..9) break
-                intPart = intPart * 10.0 + d
-                i++
-            }
-
-            var fracPart = 0.0
-            var fracScale = 1.0
-            if (i < limit && bytes[i] == '.'.code.toByte()) {
-                i++
-                while (i < limit) {
-                    val d = bytes[i].toInt() - '0'.code
-                    if (d !in 0..9) break
-                    fracPart = fracPart * 10.0 + d
-                    fracScale *= 10.0
-                    i++
-                }
-            }
-
-            var value = intPart + (fracPart / fracScale)
-            if (i < limit && (bytes[i] == 'e'.code.toByte() || bytes[i] == 'E'.code.toByte())) {
-                i++
-                var expNeg = false
+            fun parseDouble(limit: Int): Double {
+                var i = pos
+                var neg = false
                 if (i < limit && bytes[i] == '-'.code.toByte()) {
-                    expNeg = true
+                    neg = true
                     i++
                 } else if (i < limit && bytes[i] == '+'.code.toByte()) {
                     i++
                 }
-                var exp = 0
+
+                var intPart = 0.0
                 while (i < limit) {
                     val d = bytes[i].toInt() - '0'.code
                     if (d !in 0..9) break
-                    if (exp < 1_000) {
-                        exp = exp * 10 + d
-                    }
+                    intPart = intPart * 10.0 + d
                     i++
                 }
-                if (expNeg) exp = -exp
-                value *= 10.0.pow(exp)
+
+                var fracPart = 0.0
+                var fracScale = 1.0
+                if (i < limit && bytes[i] == '.'.code.toByte()) {
+                    i++
+                    while (i < limit) {
+                        val d = bytes[i].toInt() - '0'.code
+                        if (d !in 0..9) break
+                        fracPart = fracPart * 10.0 + d
+                        fracScale *= 10.0
+                        i++
+                    }
+                }
+
+                var value = intPart + (fracPart / fracScale)
+                if (i < limit && (bytes[i] == 'e'.code.toByte() || bytes[i] == 'E'.code.toByte())) {
+                    i++
+                    var expNeg = false
+                    if (i < limit && bytes[i] == '-'.code.toByte()) {
+                        expNeg = true
+                        i++
+                    } else if (i < limit && bytes[i] == '+'.code.toByte()) {
+                        i++
+                    }
+                    var exp = 0
+                    while (i < limit) {
+                        val d = bytes[i].toInt() - '0'.code
+                        if (d !in 0..9) break
+                        if (exp < 1_000) {
+                            exp = exp * 10 + d
+                        }
+                        i++
+                    }
+                    if (expNeg) exp = -exp
+                    value *= 10.0.pow(exp)
+                }
+
+                pos = i
+                return if (neg) -value else value
             }
 
-            lastScanEnd = i
-            return if (neg) -value else value
-        }
+            fun parseInt(limit: Int): Int {
+                val start = pos
+                var i = start
+                var neg = false
+                if (i < limit && bytes[i] == '-'.code.toByte()) {
+                    neg = true
+                    i++
+                } else if (i < limit && bytes[i] == '+'.code.toByte()) {
+                    i++
+                }
 
-        private fun parseIntAt(bytes: ByteArray, start: Int, limit: Int): Int {
-            var i = start
-            var neg = false
-            if (i < limit && bytes[i] == '-'.code.toByte()) {
-                neg = true
-                i++
-            } else if (i < limit && bytes[i] == '+'.code.toByte()) {
-                i++
+                var acc = 0
+                while (i < limit) {
+                    val d = bytes[i].toInt() - '0'.code
+                    if (d !in 0..9) break
+                    acc = acc * 10 + d
+                    i++
+                }
+
+                // Gracefully consume decimal/exponent tail if an edge weight is formatted as float
+                if (i < limit && (bytes[i] == '.'.code.toByte() || bytes[i] == 'e'.code.toByte() || bytes[i] == 'E'.code.toByte())) {
+                    pos = start
+                    return parseDouble(limit).toInt()
+                }
+
+                pos = i
+                return if (neg) -acc else acc
             }
-
-            var acc = 0
-            while (i < limit) {
-                val d = bytes[i].toInt() - '0'.code
-                if (d !in 0..9) break
-                acc = acc * 10 + d
-                i++
-            }
-
-            // Gracefully consume decimal/exponent tail if an edge weight is formatted as float
-            if (i < limit && (bytes[i] == '.'.code.toByte() || bytes[i] == 'e'.code.toByte() || bytes[i] == 'E'.code.toByte())) {
-                return parseDoubleAt(bytes, start, limit).toInt()
-            }
-
-            lastScanEnd = i
-            return if (neg) -acc else acc
         }
 
         private fun findArrayBounds(bytes: ByteArray, key: ByteArray): IntRange? {
