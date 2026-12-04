@@ -22,3 +22,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Minimap"
 include(":app")
+include(":mobile")

@@ -98,6 +98,9 @@ object TrackingStateBus {
     private val _progressReset = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
     val progressReset: SharedFlow<Unit> = _progressReset.asSharedFlow()
 
+    private val _cityPackSynced = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+    val cityPackSynced: SharedFlow<Unit> = _cityPackSynced.asSharedFlow()
+
     internal fun emitFix(fix: GeoFix) {
         _latestFix.value = fix
     }
@@ -118,6 +121,10 @@ object TrackingStateBus {
 
     fun emitProgressReset() {
         _progressReset.tryEmit(Unit)
+    }
+
+    fun emitCityPackSynced() {
+        _cityPackSynced.tryEmit(Unit)
     }
 }
 
