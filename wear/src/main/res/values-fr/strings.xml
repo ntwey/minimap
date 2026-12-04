@@ -12,7 +12,11 @@
 
     <!-- Interactive HUD & Accessibility -->
     <string name="hud_progress_zoom">\? %1$d/%2$d · Z%3$.1f</string>
-    <string name="cd_progress_pill">%1$d sur %2$d lieux découverts, zoom %3$.1f. Touchez pour le Codex, appui long pour réinitialiser.</string>
+    <plurals name="cd_progress_pill">
+        <item quantity="one">%1$d sur %2$d lieu découvert, zoom %3$.1f. Touchez pour le Codex, appui long pour réinitialiser.</item>
+        <item quantity="many">%1$d sur %2$d lieux découverts, zoom %3$.1f. Touchez pour le Codex, appui long pour réinitialiser.</item>
+        <item quantity="other">%1$d sur %2$d lieux découverts, zoom %3$.1f. Touchez pour le Codex, appui long pour réinitialiser.</item>
+    </plurals>
     <string name="gps_mode_live">● GPS</string>
     <string name="gps_mode_eco">● ÉCO</string>
     <string name="gps_mode_idle">● PAUSE</string>
@@ -47,7 +51,11 @@
     <string name="reset_confirm_title">Réinitialiser le brouillard et les découvertes ?</string>
     <string name="action_cancel">Annuler</string>
     <string name="action_reset">Réinitialiser</string>
-    <string name="cd_minimap_canvas_nearest">Minimap, lieu inconnu le plus proche %1$s, à %2$d mètres</string>
+    <plurals name="cd_minimap_canvas_nearest">
+        <item quantity="one">Minimap, lieu inconnu le plus proche %1$s, à %2$d mètre</item>
+        <item quantity="many">Minimap, lieu inconnu le plus proche %1$s, à %2$d mètres</item>
+        <item quantity="other">Minimap, lieu inconnu le plus proche %1$s, à %2$d mètres</item>
+    </plurals>
     <string name="cd_minimap_canvas_empty">Minimap</string>
 
     <!-- Always-On Ambient Mode -->
@@ -66,9 +74,12 @@
     <string name="codex_item_meta">%1$s · %2$s</string>
     <string name="codex_detail_meta">%1$s · à %2$s</string>
     <string name="codex_discovered_on">Trouvé %1$s</string>
-    <string name="codex_stats_landmarks">%1$d / %2$d lieux</string>
+    <plurals name="codex_stats_landmarks">
+        <item quantity="one">%1$d / %2$d lieu</item>
+        <item quantity="many">%1$d / %2$d lieux</item>
+        <item quantity="other">%1$d / %2$d lieux</item>
+    </plurals>
     <string name="codex_stats_fog_pct">%1$.1f%% carte</string>
-    <string name="codex_stats_explored_km">%1$.1f km</string>
     <string name="codex_guide_me_back">Me guider</string>
     <string name="codex_back">Retour</string>
     <string name="codex_back_to_map">Retour à la carte</string>

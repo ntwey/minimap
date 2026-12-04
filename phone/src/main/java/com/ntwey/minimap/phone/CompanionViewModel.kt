@@ -1,4 +1,4 @@
-package com.ntwey.minimap.mobile
+package com.ntwey.minimap.phone
 
 import android.app.Application
 import android.net.Uri
@@ -33,7 +33,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
         refreshWatches()
         refreshSavedBackups()
         viewModelScope.launch {
-            MobileWearProtocol.backupSaved.collect { file ->
+            PhoneWearProtocol.backupSaved.collect { file ->
                 refreshSavedBackups()
                 _uiState.update {
                     it.copy(
@@ -64,7 +64,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshSavedBackups() {
         viewModelScope.launch {
             val files = withContext(Dispatchers.IO) {
-                MobileWearProtocol.backupsDirectory(getApplication())
+                PhoneWearProtocol.backupsDirectory(getApplication())
                     .listFiles { f -> f.isFile && f.extension.equals("json", ignoreCase = true) }
                     ?.sortedByDescending { it.lastModified() }
                     .orEmpty()
@@ -89,7 +89,7 @@ class CompanionViewModel(application: Application) : AndroidViewModel(applicatio
                     val (rawName, size) = withContext(Dispatchers.IO) {
                         syncClient.resolveDisplayNameAndSize(uri)
                     }
-                    val safeName = rawName?.let { MobileWearProtocol.sanitizeCityPackFilename(it) }
+                    val safeName = rawName?.let { PhoneWearProtocol.sanitizeCityPackFilename(it) }
                     if (safeName == null) {
                         _uiState.update {
                             it.copy(statusMessage = "Skipped unsupported file: ${rawName ?: uri.lastPathSegment}")

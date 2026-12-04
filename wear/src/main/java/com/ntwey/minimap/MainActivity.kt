@@ -22,8 +22,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.InputDeviceCompat
 import androidx.core.view.MotionEventCompat
 import androidx.core.view.ViewConfigurationCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.wear.ambient.AmbientLifecycleObserver
 import androidx.wear.compose.material.MaterialTheme
 import com.ntwey.minimap.location.CompassManager
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private var hasLocationPermission by mutableStateOf(false)
     private var hasApproximateOnly by mutableStateOf(false)
     private var permissionPermanentlyDenied by mutableStateOf(false)
+    private var rationaleBeforeRequest = false
     private var isActivityResumed = false
     private var isOverlayOpen = false
     private var lastHapticZoomBucket: Int = -1
@@ -79,12 +82,18 @@ class MainActivity : ComponentActivity() {
         val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true
         val coarseGranted = results[Manifest.permission.ACCESS_COARSE_LOCATION] == true ||
             checkCoarseLocationGranted()
-        hasLocationPermission = fineGranted
-        hasApproximateOnly = !fineGranted && coarseGranted
-        permissionPermanentlyDenied = !fineGranted && !ActivityCompat.shouldShowRequestPermissionRationale(
+        val rationaleAfter = ActivityCompat.shouldShowRequestPermissionRationale(
             this,
             Manifest.permission.ACCESS_FINE_LOCATION,
         )
+        hasLocationPermission = fineGranted
+        hasApproximateOnly = !fineGranted && coarseGranted
+        // Only treat as permanently denied when Android has already asked before and stopped
+        // offering a rationale (avoids false "Enable in Settings" when dismissing once — fixes B10).
+        permissionPermanentlyDenied = !fineGranted &&
+            !rationaleAfter &&
+            (rationaleBeforeRequest || TrackingPreferences.hasAskedLocationPermission(this))
+        TrackingPreferences.markLocationPermissionAsked(this)
         if (fineGranted) {
             TrackingPreferences.setEnabledByUser(this, true)
             LocationTrackingService.start(this)
@@ -150,33 +159,34 @@ class MainActivity : ComponentActivity() {
         compassManager = CompassManager(this)
         lifecycle.addObserver(AmbientLifecycleObserver(this, ambientCallback))
 
+        // Pause collectors while stopped so background fixes don't recompute GeomagneticField (fixes B11)
         lifecycleScope.launch {
-            compassManager.azimuthDegrees.collect { deg ->
-                if (!viewModel.uiState.value.isSimWalking) {
-                    viewModel.updateAzimuth(deg)
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    compassManager.azimuthDegrees.collect { deg ->
+                        if (!viewModel.uiState.value.isSimWalking) {
+                            viewModel.updateAzimuth(deg)
+                        }
+                    }
+                }
+                launch {
+                    compassManager.needsCalibration.collect { needsCal ->
+                        viewModel.updateCompassCalibration(needsCal)
+                    }
+                }
+                // Feed real GPS coordinates to CompassManager for True North magnetic declination
+                launch {
+                    TrackingStateBus.latestFix.collect { fix ->
+                        if (fix != null) {
+                            compassManager.updateLocation(fix.lat, fix.lon)
+                        }
+                    }
                 }
             }
         }
 
-        lifecycleScope.launch {
-            compassManager.needsCalibration.collect { needsCal ->
-                viewModel.updateCompassCalibration(needsCal)
-            }
-        }
-
-        // Feed real GPS coordinates to CompassManager for True North magnetic declination
-        lifecycleScope.launch {
-            TrackingStateBus.latestFix.collect { fix ->
-                if (fix != null) {
-                    compassManager.updateLocation(fix.lat, fix.lon)
-                }
-            }
-        }
-
+        // Service start happens once in onResume() to avoid duplicate startup calls (fixes B12)
         refreshPermissionFlags()
-        if (hasLocationPermission && TrackingPreferences.isEnabledByUser(this)) {
-            LocationTrackingService.start(this)
-        }
 
         setContent {
             MaterialTheme {
@@ -307,6 +317,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestRequiredPermissions() {
+        rationaleBeforeRequest = ActivityCompat.shouldShowRequestPermissionRationale(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        )
         permissionLauncher.launch(
             arrayOf(
                 Manifest.permission.ACCESS_FINE_LOCATION,

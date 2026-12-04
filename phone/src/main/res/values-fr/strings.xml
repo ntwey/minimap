@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mobile_app_name">Minimap Compagnon</string>
+    <string name="mobile_subtitle">Envoyez des packs de ville hors ligne &amp; sauvegardez votre Pixel Watch 3</string>
+    <string name="mobile_watch_connected">Connectée : %1$s</string>
+    <string name="mobile_watch_disconnected">Aucune montre Wear OS connectée</string>
+    <string name="mobile_refresh">Actualiser</string>
+    <string name="mobile_section_city_pack">Transfert de pack de ville</string>
+    <string name="mobile_city_pack_hint">Sélectionnez les fichiers .mbtiles, _pois.json et _walk_graph.json depuis Téléchargements ou Drive pour les envoyer directement sur votre montre — sans ADB.</string>
+    <string name="mobile_pick_files">Envoyer un pack de ville</string>
+    <string name="mobile_transferring">Envoi de %1$s (%2$d%%)</string>
+    <string name="mobile_section_backup">Sauvegarde &amp; Restauration</string>
+    <string name="mobile_backup_hint">Enregistrez vos zones explorées et lieux découverts localement sur votre téléphone.</string>
+    <string name="mobile_backup_now">Sauvegarder la montre</string>
+    <string name="mobile_restore">Restaurer</string>
+    <string name="mobile_no_backups">Aucune sauvegarde enregistrée sur ce téléphone.</string>
+</resources>

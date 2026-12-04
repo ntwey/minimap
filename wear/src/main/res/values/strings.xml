@@ -12,7 +12,10 @@
 
     <!-- Interactive HUD & Accessibility -->
     <string name="hud_progress_zoom">\? %1$d/%2$d · Z%3$.1f</string>
-    <string name="cd_progress_pill">%1$d of %2$d landmarks discovered, zoom %3$.1f. Tap for Landmark Codex, long press to reset progress.</string>
+    <plurals name="cd_progress_pill">
+        <item quantity="one">%1$d of %2$d landmark discovered, zoom %3$.1f. Tap for Landmark Codex, long press to reset progress.</item>
+        <item quantity="other">%1$d of %2$d landmarks discovered, zoom %3$.1f. Tap for Landmark Codex, long press to reset progress.</item>
+    </plurals>
     <string name="gps_mode_live">● GPS</string>
     <string name="gps_mode_eco">● ECO</string>
     <string name="gps_mode_idle">● IDLE</string>
@@ -47,7 +50,10 @@
     <string name="reset_confirm_title">Reset fog &amp; all discoveries?</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_reset">Reset</string>
-    <string name="cd_minimap_canvas_nearest">Minimap, nearest undiscovered landmark %1$s, %2$d meters away</string>
+    <plurals name="cd_minimap_canvas_nearest">
+        <item quantity="one">Minimap, nearest undiscovered landmark %1$s, %2$d meter away</item>
+        <item quantity="other">Minimap, nearest undiscovered landmark %1$s, %2$d meters away</item>
+    </plurals>
     <string name="cd_minimap_canvas_empty">Minimap</string>
 
     <!-- Always-On Ambient Mode -->
@@ -66,9 +72,11 @@
     <string name="codex_item_meta">%1$s · %2$s</string>
     <string name="codex_detail_meta">%1$s · %2$s away</string>
     <string name="codex_discovered_on">Found %1$s</string>
-    <string name="codex_stats_landmarks">%1$d / %2$d landmarks</string>
+    <plurals name="codex_stats_landmarks">
+        <item quantity="one">%1$d / %2$d landmark</item>
+        <item quantity="other">%1$d / %2$d landmarks</item>
+    </plurals>
     <string name="codex_stats_fog_pct">%1$.1f%% fog</string>
-    <string name="codex_stats_explored_km">%1$.1f km</string>
     <string name="codex_guide_me_back">Guide me back</string>
     <string name="codex_back">Back</string>
     <string name="codex_back_to_map">Back to Map</string>

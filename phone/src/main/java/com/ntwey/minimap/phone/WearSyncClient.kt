@@ -1,10 +1,11 @@
-package com.ntwey.minimap.mobile
+package com.ntwey.minimap.phone
 
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.google.android.gms.wearable.Wearable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -18,9 +19,9 @@ data class ConnectedWatchNode(
 )
 
 /**
- * Shared protocol & bus between [MobileBackupReceiverService] and [CompanionViewModel].
+ * Shared protocol & bus between [PhoneBackupReceiverService] and [CompanionViewModel].
  */
-object MobileWearProtocol {
+object PhoneWearProtocol {
     const val CITY_PACK_CHANNEL_PREFIX = "/minimap/citypack/"
     const val BACKUP_REQUEST_MESSAGE_PATH = "/minimap/backup/request"
     const val BACKUP_EXPORT_CHANNEL_PATH = "/minimap/backup/export"
@@ -91,9 +92,9 @@ class WearSyncClient(private val context: Context) {
         expectedBytes: Long,
         onProgress: (Float) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        val safeName = MobileWearProtocol.sanitizeCityPackFilename(filename)
+        val safeName = PhoneWearProtocol.sanitizeCityPackFilename(filename)
             ?: throw IllegalArgumentException("Unsupported city-pack filename: $filename")
-        val path = MobileWearProtocol.CITY_PACK_CHANNEL_PREFIX + safeName
+        val path = PhoneWearProtocol.CITY_PACK_CHANNEL_PREFIX + safeName
         val channel = channelClient.openChannel(nodeId, path).await()
         try {
             val input = context.contentResolver.openInputStream(uri)
@@ -116,21 +117,27 @@ class WearSyncClient(private val context: Context) {
             }
             onProgress(1f)
         } finally {
-            runCatching { channelClient.close(channel).await() }
+            withContext(NonCancellable) {
+                try {
+                    channelClient.close(channel).await()
+                } catch (_: Exception) {
+                    // Best-effort channel cleanup
+                }
+            }
         }
     }
 
     suspend fun requestBackupFromWatch(nodeId: String) = withContext(Dispatchers.IO) {
         messageClient.sendMessage(
             nodeId,
-            MobileWearProtocol.BACKUP_REQUEST_MESSAGE_PATH,
+            PhoneWearProtocol.BACKUP_REQUEST_MESSAGE_PATH,
             ByteArray(0),
         ).await()
     }
 
     suspend fun restoreBackupFileToWatch(nodeId: String, backupFile: File) = withContext(Dispatchers.IO) {
         val channel = channelClient
-            .openChannel(nodeId, MobileWearProtocol.BACKUP_RESTORE_CHANNEL_PATH)
+            .openChannel(nodeId, PhoneWearProtocol.BACKUP_RESTORE_CHANNEL_PATH)
             .await()
         try {
             backupFile.inputStream().use { src ->
@@ -140,7 +147,13 @@ class WearSyncClient(private val context: Context) {
                 }
             }
         } finally {
-            runCatching { channelClient.close(channel).await() }
+            withContext(NonCancellable) {
+                try {
+                    channelClient.close(channel).await()
+                } catch (_: Exception) {
+                    // Best-effort channel cleanup
+                }
+            }
         }
     }
 }

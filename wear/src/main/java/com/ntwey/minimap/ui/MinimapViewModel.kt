@@ -161,8 +161,14 @@ internal class MinimapController(
     private val onSonarHaptic: (Float) -> Unit = {},
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
+    private val initialSettings = settingsStore?.load() ?: AppSettings()
     private val _uiState = MutableStateFlow(
-        MinimapUiState(settings = settingsStore?.load() ?: AppSettings())
+        MinimapUiState(
+            zoom = initialSettings.savedZoom ?: MinimapUiState.DEFAULT_WALKING_ZOOM,
+            headingUp = initialSettings.headingUp,
+            interestedPoiId = initialSettings.savedInterestedPoiId,
+            settings = initialSettings,
+        )
     )
     val uiState: StateFlow<MinimapUiState> = _uiState.asStateFlow()
 
@@ -255,7 +261,13 @@ internal class MinimapController(
 
             val previousReader = _tileReader.value
             _tileReader.value = pack.reader
-            previousReader?.close()
+            if (previousReader != null) {
+                // Defer close by ~1 frame so Compose finishes drawing with the new reader (fixes B7)
+                scope.launch {
+                    delay(32L)
+                    previousReader.close()
+                }
+            }
             walkGraph = null
             clearRouteTrackingState()
             activeCitySlug = pack.activeCitySlug
@@ -272,7 +284,7 @@ internal class MinimapController(
 
             _uiState.update { state ->
                 val targetZoom = if (isFirstLoad) {
-                    MinimapUiState.DEFAULT_WALKING_ZOOM.coerceIn(minZ, maxZ)
+                    (state.settings.savedZoom ?: MinimapUiState.DEFAULT_WALKING_ZOOM).coerceIn(minZ, maxZ)
                 } else {
                     state.zoom.coerceIn(minZ, maxZ)
                 }
@@ -323,8 +335,8 @@ internal class MinimapController(
         }
 
         scope.launch {
-            dao.observeVisitedCellCount().collect {
-                refreshVisibleFogCells()
+            dao.observeVisitedCellMaxRowId().collect {
+                refreshVisibleFogCells(debounceMs = 80L)
                 refreshExplorationStats()
             }
         }
@@ -431,13 +443,17 @@ internal class MinimapController(
             }
         }
 
+        var shouldRecomputeRestoredRoute = false
         _uiState.update { state ->
-            val stillValidTarget = state.interestedPoiId?.let { id ->
+            val waitingForInitialPois = effectivePois.isEmpty() && state.interestedPoiId != null
+            val stillValidTarget = waitingForInitialPois || (state.interestedPoiId?.let { id ->
                 effectivePois.any { it.id == id && (state.allowDiscoveredTarget || !it.discovered) }
-            } ?: false
+            } ?: false)
             if (!stillValidTarget && state.interestedPoiId != null) {
                 routeJob?.cancel()
                 clearRouteTrackingState()
+            } else if (!waitingForInitialPois && stillValidTarget && state.activeRoute == null) {
+                shouldRecomputeRestoredRoute = true
             }
             state.copy(
                 pois = effectivePois,
@@ -446,6 +462,9 @@ internal class MinimapController(
                 activeRoute = if (stillValidTarget) state.activeRoute else null,
                 nextStepBearingDegrees = if (stillValidTarget) state.nextStepBearingDegrees else null,
             )
+        }
+        if (shouldRecomputeRestoredRoute) {
+            recomputeActiveRoute(forceFull = true)
         }
         refreshExplorationStats()
     }
@@ -496,11 +515,13 @@ internal class MinimapController(
             val nextZoom = (state.zoom + delta).coerceIn(state.minZoom, state.maxZoom)
             state.copy(zoom = nextZoom)
         }
-        refreshVisibleFogCells()
+        persistMapState()
+        refreshVisibleFogCells(debounceMs = 80L)
     }
 
     fun toggleHeadingUp() {
         _uiState.update { it.copy(headingUp = !it.headingUp) }
+        persistMapState()
     }
 
     /**
@@ -520,6 +541,7 @@ internal class MinimapController(
                     nextStepBearingDegrees = null,
                 )
             }
+            persistMapState()
             onShortTickHaptic()
             return
         }
@@ -530,6 +552,7 @@ internal class MinimapController(
                 allowDiscoveredTarget = false,
             )
         }
+        persistMapState()
         onShortTickHaptic()
         recomputeActiveRoute(forceFull = true)
     }
@@ -546,6 +569,7 @@ internal class MinimapController(
                 allowDiscoveredTarget = target.discovered,
             )
         }
+        persistMapState()
         onShortTickHaptic()
         recomputeActiveRoute(forceFull = true)
     }
@@ -566,6 +590,7 @@ internal class MinimapController(
                     nextStepBearingDegrees = null,
                 )
             }
+            persistMapState()
             onShortTickHaptic()
             return
         }
@@ -577,8 +602,22 @@ internal class MinimapController(
                 allowDiscoveredTarget = false,
             )
         }
+        persistMapState()
         onShortTickHaptic()
         recomputeActiveRoute(forceFull = true)
+    }
+
+    private fun persistMapState() {
+        val state = _uiState.value
+        val updatedSettings = state.settings.copy(
+            headingUp = state.headingUp,
+            savedZoom = state.zoom,
+            savedInterestedPoiId = state.interestedPoiId,
+        )
+        if (updatedSettings != state.settings) {
+            settingsStore?.save(updatedSettings)
+            _uiState.update { it.copy(settings = updatedSettings) }
+        }
     }
 
     private fun clearRouteTrackingState() {
@@ -749,15 +788,17 @@ internal class MinimapController(
         }
     }
 
-    private fun refreshVisibleFogCells() {
-        val state = _uiState.value
-        val snapLat = state.lat
-        val snapLon = state.lon
-        val snapZoom = state.zoom
-        val simSnapshot = simFogStore?.cells?.toList()
-
+    private fun refreshVisibleFogCells(debounceMs: Long = 0L) {
         fogQueryJob?.cancel()
         fogQueryJob = scope.launch {
+            if (debounceMs > 0L) {
+                delay(debounceMs)
+            }
+            val state = _uiState.value
+            val snapLat = state.lat
+            val snapLon = state.lon
+            val snapZoom = state.zoom
+            val simSnapshot = simFogStore?.cells?.toList()
             val displayCells = withContext(ioDispatcher) {
                 val halfSpanMeters =
                     MercatorMath.metersPerPixel(snapLat, snapZoom.toDouble()) * 360.0 +

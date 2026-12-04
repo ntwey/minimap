@@ -9,9 +9,10 @@ Explore any city on foot with an offline street map hidden behind a persistent *
 ## Core Features
 
 * **True-Black OLED Fog of War:** Unvisited parts of the city render as `#000000` (OLED pixels off) and clear smoothly as you walk through them.
-* **Witcher-Style `?` Sightseeing Spots:** Curated offline points of interest (monuments, viewpoints, historic sites, museums, artwork) appear through the fog; walking within ~35 m triggers a haptic buzz and uncovers the landmark.
-* **Standalone Offline Operation:** Map tiles (`.mbtiles`) and POIs (`pois.json`) live directly on the watch—no mobile data or phone tethering required.
-* **Pixel Watch 3 Native Controls:** Haptic rotating crown zoom, Wear OS 5 Ongoing Activity watch-face chip, and 1 Hz LTPO Always-On Ambient Mode.
+* **Witcher-Style `?` Sightseeing Spots & Landmark Codex:** Curated offline points of interest (multilingual OSM names, category icons, zoomed labels) appear through the fog; walking within ~35 m triggers a haptic buzz, records them in the Landmark Codex, and tracks exploration quests, daily mysteries, and bezel completion %.
+* **On-Foot Street Routing, Turn Haptics & Witcher Senses Sonar:** Offline CSR walking-graph A* routing with turn-by-turn haptics (`↰`/`↱`/`↺`/`✓`), Scout drag-to-pan mode, and proximity sonar pulses within 150 m.
+* **Standalone Wear OS App (`:wear`) + Android Phone Companion (`:phone`):** Stream offline city packs (`.mbtiles`, `_pois.json`, `_walk_graph.json`) and back up / restore exploration progress directly from your phone over Wear OS Data Layer — no ADB required.
+* **Pixel Watch 3 Native Surfaces & Health:** Haptic rotating crown zoom, Wear OS Tile & Watch-Face Complication, Ongoing Activity chip, 1 Hz LTPO Always-On Ambient Mode, and opt-in Wear OS Health Services walking workouts.
 
 ---
 
@@ -24,11 +25,11 @@ Explore any city on foot with an offline street map hidden behind a persistent *
 
 ## Quick Start
 
-1. **Generate a complete city pack (POIs + dark-OLED map tiles) in one command:**
+1. **Generate a complete city pack (POIs + dark-OLED map tiles + walk graph) in one command:**
    ```bash
    pip install pillow
    python3 tools/pack_city.py "Bern"
-   # Optional: add --push to automatically send both files to your Pixel Watch 3!
+   # Optional: add --push to automatically send the pack to your Pixel Watch 3!
    ```
 2. **Build & install the Wear OS watch app (`:wear`) and optional Android phone companion (`:phone`):**
    ```bash
@@ -37,7 +38,7 @@ Explore any city on foot with an offline street map hidden behind a persistent *
    # Optional: install the Android phone companion app to transfer city packs without ADB:
    adb install -r phone/build/outputs/apk/debug/phone-debug.apk
    ```
-3. **Push your offline city pack to the watch** (or use `--push` in step 1):
+3. **Transfer your offline city pack to the watch** via the `:phone` companion app (or `adb push`):
    ```bash
    adb shell mkdir -p /sdcard/Android/data/com.ntwey.minimap/files/maps
    adb push city_packs/bern.mbtiles /sdcard/Android/data/com.ntwey.minimap/files/maps/
@@ -50,10 +51,10 @@ Explore any city on foot with an offline street map hidden behind a persistent *
 ## Build Roadmap
 
 - [x] **Milestone 1 — Offline Tile Viewer + Crown Zoom:** Read local `city.mbtiles`, render tiles centered on position, and wire up Pixel Watch 3 rotating crown zoom.
-- [x] **Milestone 2 — Live GPS + Fog of War:** Foreground `LocationTrackingService`, Room `VisitedCellEntity` persistence, and Compose `SrcIn`/`SrcAtop` circular fog reveal.
-- [x] **Milestone 3 — `?` Sightseeing Discovery & Haptics:** Load `pois.json`, render `?` markers + rim chevrons through the fog, detect ~35 m proximity, show discovery banner, and trigger haptic feedback.
-- [x] **Milestone 4 — Polish & Power Optimization:** Compass heading arrow + `N-UP`/`HDG` toggle, `AmbientLifecycleObserver` 1 Hz LTPO always-on view, and Wear OS `OngoingActivity` watch-face chip.
-- [ ] **Next — Multi-City Switcher & Stats Screen:** In-app city selector, discovered landmark log, and `% explored` city progress summary.
+- [x] **Milestone 2 — Live GPS + Fog of War:** Adaptive foreground `LocationTrackingService`, Room `VisitedCellEntity` persistence, and Compose `SrcIn`/`SrcAtop` circular fog reveal.
+- [x] **Milestone 3 — `?` Sightseeing Discovery, Routing & Haptics:** Offline POIs, street A* routing, turn-by-turn haptics, Witcher Senses sonar, and Scout drag-to-pan mode.
+- [x] **Milestone 4 — Codex, Quests, Surfaces & Localization:** Landmark Codex, city completion bezel arc, Daily Mystery `?`, Wear OS Tile & Complication, Settings & City Switcher, and EN/DE/FR UI + multilingual OSM landmark names.
+- [x] **Milestone 5 — Phone Companion & Health Services:** `:phone` companion app for Wear OS Data Layer city-pack streaming and backup/restore, plus opt-in Wear OS Health Services `ExerciseClient` walking workouts.
 
 ---
 

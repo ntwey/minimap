@@ -438,8 +438,9 @@ private fun ExplorationStatsCard(
         )
 
         Text(
-            text = stringResource(
-                R.string.codex_stats_landmarks,
+            text = androidx.compose.ui.res.pluralStringResource(
+                R.plurals.codex_stats_landmarks,
+                stats.totalPoiCount,
                 stats.discoveredCount,
                 stats.totalPoiCount,
             ),

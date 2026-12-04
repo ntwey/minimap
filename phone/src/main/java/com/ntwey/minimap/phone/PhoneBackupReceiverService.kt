@@ -1,15 +1,18 @@
-package com.ntwey.minimap.mobile
+package com.ntwey.minimap.phone
 
 import android.util.Log
 import com.google.android.gms.wearable.ChannelClient
 import com.google.android.gms.wearable.Wearable
 import com.google.android.gms.wearable.WearableListenerService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -19,15 +22,15 @@ import java.util.Locale
 /**
  * Receives exploration progress backups streamed from the watch on `/minimap/backup/export` (F9).
  */
-class MobileBackupReceiverService : WearableListenerService() {
+class PhoneBackupReceiverService : WearableListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onChannelOpened(channel: ChannelClient.Channel) {
-        if (channel.path != MobileWearProtocol.BACKUP_EXPORT_CHANNEL_PATH) return
+        if (channel.path != PhoneWearProtocol.BACKUP_EXPORT_CHANNEL_PATH) return
         serviceScope.launch {
             try {
-                val backupsDir = MobileWearProtocol.backupsDirectory(applicationContext)
+                val backupsDir = PhoneWearProtocol.backupsDirectory(applicationContext)
                 val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                 val tempFile = File(backupsDir, "minimap_backup_$stamp.tmp")
                 val targetFile = File(backupsDir, "minimap_backup_$stamp.json")
@@ -41,9 +44,9 @@ class MobileBackupReceiverService : WearableListenerService() {
                             val read = src.read(buf)
                             if (read <= 0) break
                             total += read
-                            if (total > MobileWearProtocol.MAX_BACKUP_BYTES) {
+                            if (total > PhoneWearProtocol.MAX_BACKUP_BYTES) {
                                 tempFile.delete()
-                                Log.w(TAG, "Aborted oversized backup export (> ${MobileWearProtocol.MAX_BACKUP_BYTES} B)")
+                                Log.w(TAG, "Aborted oversized backup export (> ${PhoneWearProtocol.MAX_BACKUP_BYTES} B)")
                                 return@launch
                             }
                             dst.write(buf, 0, read)
@@ -56,15 +59,23 @@ class MobileBackupReceiverService : WearableListenerService() {
                         tempFile.copyTo(targetFile, overwrite = true)
                         tempFile.delete()
                     }
-                    MobileWearProtocol.emitBackupSaved(targetFile)
+                    PhoneWearProtocol.emitBackupSaved(targetFile)
                     Log.i(TAG, "Saved watch backup ${targetFile.name} ($total B)")
                 } else {
                     tempFile.delete()
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (err: Exception) {
                 Log.e(TAG, "Failed receiving backup from watch", err)
             } finally {
-                runCatching { Wearable.getChannelClient(applicationContext).close(channel).await() }
+                withContext(NonCancellable) {
+                    try {
+                        Wearable.getChannelClient(applicationContext).close(channel).await()
+                    } catch (_: Exception) {
+                        // Best-effort channel cleanup
+                    }
+                }
             }
         }
     }
@@ -75,6 +86,6 @@ class MobileBackupReceiverService : WearableListenerService() {
     }
 
     companion object {
-        private const val TAG = "MobileBackupReceiver"
+        private const val TAG = "PhoneBackupReceiver"
     }
 }

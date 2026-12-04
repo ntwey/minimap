@@ -12,7 +12,10 @@
 
     <!-- Interactive HUD & Accessibility -->
     <string name="hud_progress_zoom">\? %1$d/%2$d · Z%3$.1f</string>
-    <string name="cd_progress_pill">%1$d von %2$d Wahrzeichen entdeckt, Zoom %3$.1f. Tippen für Kodex, lang drücken zum Zurücksetzen.</string>
+    <plurals name="cd_progress_pill">
+        <item quantity="one">%1$d von %2$d Wahrzeichen entdeckt, Zoom %3$.1f. Tippen für Kodex, lang drücken zum Zurücksetzen.</item>
+        <item quantity="other">%1$d von %2$d Wahrzeichen entdeckt, Zoom %3$.1f. Tippen für Kodex, lang drücken zum Zurücksetzen.</item>
+    </plurals>
     <string name="gps_mode_live">● GPS</string>
     <string name="gps_mode_eco">● ÖKO</string>
     <string name="gps_mode_idle">● PAUSE</string>
@@ -47,7 +50,10 @@
     <string name="reset_confirm_title">Nebel &amp; alle Entdeckungen zurücksetzen?</string>
     <string name="action_cancel">Abbrechen</string>
     <string name="action_reset">Zurücksetzen</string>
-    <string name="cd_minimap_canvas_nearest">Minimap, nächstes unentdecktes Wahrzeichen %1$s, %2$d Meter entfernt</string>
+    <plurals name="cd_minimap_canvas_nearest">
+        <item quantity="one">Minimap, nächstes unentdecktes Wahrzeichen %1$s, %2$d Meter entfernt</item>
+        <item quantity="other">Minimap, nächstes unentdecktes Wahrzeichen %1$s, %2$d Meter entfernt</item>
+    </plurals>
     <string name="cd_minimap_canvas_empty">Minimap</string>
 
     <!-- Always-On Ambient Mode -->
@@ -66,9 +72,11 @@
     <string name="codex_item_meta">%1$s · %2$s</string>
     <string name="codex_detail_meta">%1$s · %2$s entfernt</string>
     <string name="codex_discovered_on">Gefunden %1$s</string>
-    <string name="codex_stats_landmarks">%1$d / %2$d Orte</string>
+    <plurals name="codex_stats_landmarks">
+        <item quantity="one">%1$d / %2$d Ort</item>
+        <item quantity="other">%1$d / %2$d Orte</item>
+    </plurals>
     <string name="codex_stats_fog_pct">%1$.1f%% Nebel</string>
-    <string name="codex_stats_explored_km">%1$.1f km</string>
     <string name="codex_guide_me_back">Zurückführen</string>
     <string name="codex_back">Zurück</string>
     <string name="codex_back_to_map">Zur Karte</string>

@@ -10,10 +10,14 @@ data class AppSettings(
     val useImperialUnits: Boolean = false,
     val workoutSyncEnabled: Boolean = false,
     val selectedCitySlug: String? = null,
+    val headingUp: Boolean = false,
+    val savedZoom: Float? = null,
+    val savedInterestedPoiId: String? = null,
 )
 
 /**
- * Persists user-facing preferences for the Wear OS Settings screen (F8, F10).
+ * Persists user-facing preferences for the Wear OS Settings screen (F8, F10) and map state across
+ * process death (P13).
  */
 interface SettingsStore {
     fun load(): AppSettings
@@ -29,16 +33,26 @@ class SharedPrefsSettingsStore(context: Context) : SettingsStore {
         useImperialUnits = prefs.getBoolean(KEY_IMPERIAL, false),
         workoutSyncEnabled = prefs.getBoolean(KEY_WORKOUT_SYNC, false),
         selectedCitySlug = prefs.getString(KEY_CITY_SLUG, null)?.takeIf { it.isNotBlank() },
+        headingUp = prefs.getBoolean(KEY_HEADING_UP, false),
+        savedZoom = if (prefs.contains(KEY_SAVED_ZOOM)) prefs.getFloat(KEY_SAVED_ZOOM, 18.2f) else null,
+        savedInterestedPoiId = prefs.getString(KEY_INTERESTED_POI_ID, null)?.takeIf { it.isNotBlank() },
     )
 
     override fun save(settings: AppSettings) {
-        prefs.edit()
+        val editor = prefs.edit()
             .putBoolean(KEY_HAPTICS, settings.hapticsEnabled)
             .putBoolean(KEY_SONAR, settings.sonarEnabled)
             .putBoolean(KEY_IMPERIAL, settings.useImperialUnits)
             .putBoolean(KEY_WORKOUT_SYNC, settings.workoutSyncEnabled)
             .putString(KEY_CITY_SLUG, settings.selectedCitySlug.orEmpty())
-            .apply()
+            .putBoolean(KEY_HEADING_UP, settings.headingUp)
+            .putString(KEY_INTERESTED_POI_ID, settings.savedInterestedPoiId.orEmpty())
+        if (settings.savedZoom != null) {
+            editor.putFloat(KEY_SAVED_ZOOM, settings.savedZoom)
+        } else {
+            editor.remove(KEY_SAVED_ZOOM)
+        }
+        editor.apply()
     }
 
     companion object {
@@ -48,6 +62,9 @@ class SharedPrefsSettingsStore(context: Context) : SettingsStore {
         private const val KEY_IMPERIAL = "use_imperial_units"
         private const val KEY_WORKOUT_SYNC = "workout_sync_enabled"
         private const val KEY_CITY_SLUG = "selected_city_slug"
+        private const val KEY_HEADING_UP = "heading_up"
+        private const val KEY_SAVED_ZOOM = "saved_zoom"
+        private const val KEY_INTERESTED_POI_ID = "saved_interested_poi_id"
     }
 }
 

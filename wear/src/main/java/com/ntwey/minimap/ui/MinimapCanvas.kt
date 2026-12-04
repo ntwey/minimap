@@ -156,9 +156,9 @@ private class HudDrawResources(
 fun MinimapCanvas(
     state: MinimapUiState,
     tileReader: MBTilesReader?,
-    azimuthDegrees: StateFlow<Float> = MutableStateFlow(state.azimuthDegrees),
     onPoiTap: (String) -> Unit,
     modifier: Modifier = Modifier,
+    azimuthDegrees: StateFlow<Float> = MutableStateFlow(state.azimuthDegrees),
 ) {
     val azimuthState = azimuthDegrees.collectAsStateWithLifecycle()
     val density = LocalDensity.current
