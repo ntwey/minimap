@@ -42,6 +42,8 @@ import com.ntwey.minimap.data.AppSettings
 import com.ntwey.minimap.data.DistanceFormatter
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.location.TrackingMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 private val PillBg = Color(0xB80A0D10)
@@ -56,6 +58,7 @@ private val MutedSlate = Color(0xFF94A3B8)
 fun MinimapScreen(
     state: MinimapUiState,
     tileReader: MBTilesReader?,
+    azimuthDegrees: StateFlow<Float> = MutableStateFlow(state.azimuthDegrees),
     isAmbient: Boolean,
     burnInProtectionRequired: Boolean = false,
     ambientTick: Int = 0,
@@ -138,6 +141,7 @@ fun MinimapScreen(
         MinimapCanvas(
             state = state,
             tileReader = tileReader,
+            azimuthDegrees = azimuthDegrees,
             onPoiTap = onPoiTap,
             modifier = Modifier.semantics {
                 contentDescription = canvasContentDesc

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +41,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -51,6 +53,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material.Text
 import com.ntwey.minimap.R
 import com.ntwey.minimap.data.db.VisitedCellEntity
@@ -58,6 +61,8 @@ import com.ntwey.minimap.data.routing.WalkRoute
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.data.tiles.MercatorMath
 import com.ntwey.minimap.location.FogConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -151,9 +156,11 @@ private class HudDrawResources(
 fun MinimapCanvas(
     state: MinimapUiState,
     tileReader: MBTilesReader?,
+    azimuthDegrees: StateFlow<Float> = MutableStateFlow(state.azimuthDegrees),
     onPoiTap: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val azimuthState = azimuthDegrees.collectAsStateWithLifecycle()
     val density = LocalDensity.current
     val questionTextPx = with(density) { 14.sp.toPx() }
     val interestedTextPx = with(density) { 15.sp.toPx() }
@@ -273,10 +280,6 @@ fun MinimapCanvas(
         }
     }
 
-    val mapRotationDeg = if (state.headingUp) -state.azimuthDegrees else 0f
-    val arrowRotationDeg = if (state.headingUp) 0f else state.azimuthDegrees
-    val latestMapRotationDeg by rememberUpdatedState(mapRotationDeg)
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -294,7 +297,7 @@ fun MinimapCanvas(
                         val center = Offset(size.width / 2f, size.height / 2f)
                         val zoomD = s.zoom.toDouble()
                         val viewWorld = MercatorMath.latLonToWorldPixel(latestViewLat, latestViewLon, zoomD)
-                        val rotDeg = if (s.headingUp) -s.azimuthDegrees else 0f
+                        val rotDeg = if (s.headingUp) -azimuthState.value else 0f
                         val rotRad = Math.toRadians(rotDeg.toDouble())
                         val cosR = cos(rotRad).toFloat()
                         val sinR = sin(rotRad).toFloat()
@@ -331,7 +334,7 @@ fun MinimapCanvas(
                     val worldPx = MercatorMath.TILE_SIZE * 2.0.pow(zoomD)
                     val curWorld = MercatorMath.latLonToWorldPixel(latestViewLat, latestViewLon, zoomD)
 
-                    val rotDeg = if (s.headingUp) -s.azimuthDegrees else 0f
+                    val rotDeg = if (s.headingUp) -azimuthState.value else 0f
                     val invRad = Math.toRadians((-rotDeg).toDouble())
                     val cosI = cos(invRad)
                     val sinI = sin(invRad)
@@ -357,11 +360,14 @@ fun MinimapCanvas(
             tileReader = tileReader,
             fallbackGridSpacingPx = hud.fallbackGridSpacingPx,
             fallbackGridStrokePx = hud.fallbackGridStrokePx,
-            rotationZProvider = { latestMapRotationDeg },
+            rotationZProvider = { if (latestState.headingUp) -azimuthState.value else 0f },
         )
 
-        // Pass 2: Unmasked Witcher HUD overlay (always visible through fog of war)
+        // Pass 2: Unmasked Witcher HUD overlay (reads azimuthState strictly in DrawScope -> zero recomposition!)
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val az = azimuthState.value
+            val mapRotationDeg = if (state.headingUp) -az else 0f
+            val arrowRotationDeg = if (state.headingUp) 0f else az
             val center = Offset(size.width / 2f, size.height / 2f)
             val radius = size.minDimension / 2f
             val zoomD = state.zoom.toDouble()
@@ -666,7 +672,22 @@ private fun FogMaskedMapLayer(
     rotationZProvider: () -> Float,
 ) {
     var tileVersion by remember(tileReader) { mutableIntStateOf(0) }
-    val onTileLoaded: () -> Unit = remember(tileReader) { { tileVersion += 1 } }
+    var canvasSizePx by remember { mutableStateOf(IntSize.Zero) }
+
+    // B5: Drive bounded viewport tile prefetching from LaunchedEffect (never inside DrawScope!)
+    LaunchedEffect(tileReader, viewLat, viewLon, zoom, canvasSizePx) {
+        val reader = tileReader ?: return@LaunchedEffect
+        if (canvasSizePx.width <= 0 || canvasSizePx.height <= 0) return@LaunchedEffect
+        val keys = computeVisibleTileKeys(
+            reader = reader,
+            viewLat = viewLat,
+            viewLon = viewLon,
+            zoom = zoom.toDouble(),
+            widthPx = canvasSizePx.width.toDouble(),
+            heightPx = canvasSizePx.height.toDouble(),
+        )
+        reader.prefetchViewport(keys) { tileVersion += 1 }
+    }
 
     // Cache a single centered radial gradient shader keyed by integer radius to avoid per-cell GC churn
     val brushCache = remember { BrushCache() }
@@ -674,6 +695,7 @@ private fun FogMaskedMapLayer(
     Canvas(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { canvasSizePx = it }
             .graphicsLayer {
                 compositingStrategy = CompositingStrategy.Offscreen
                 rotationZ = rotationZProvider()
@@ -730,14 +752,13 @@ private fun FogMaskedMapLayer(
         // Step B: Fill revealed area with dark land base using SrcIn (preserves soft fog alpha)
         drawRect(color = FallbackLand, blendMode = BlendMode.SrcIn)
 
-        // Step C: Composite cached offline .mbtiles (non-blocking) or blueprint grid when out of bounds
+        // Step C: Pure read-only composite of cached offline .mbtiles (zero DrawScope side effects!)
         val tileResult = if (tileReader != null) {
-            drawOfflineTilesAsync(
+            drawCachedOfflineTiles(
                 reader = tileReader,
                 zoom = zoomD,
                 playerWorld = viewWorld,
                 center = center,
-                onTileLoaded = onTileLoaded,
             )
         } else {
             TileDrawResult(drawn = 0, pending = 0)
@@ -753,6 +774,44 @@ private fun FogMaskedMapLayer(
     }
 }
 
+private fun computeVisibleTileKeys(
+    reader: MBTilesReader,
+    viewLat: Double,
+    viewLon: Double,
+    zoom: Double,
+    widthPx: Double,
+    heightPx: Double,
+): Set<MBTilesReader.TileKey> {
+    val tileZoom = floor(zoom).toInt().coerceIn(reader.metadata.minZoom, reader.metadata.maxZoom)
+    val scaleFactor = 2.0.pow(zoom - tileZoom)
+    val scaledTilePx = MercatorMath.TILE_SIZE * scaleFactor
+    val maxTileIndex = (1 shl tileZoom) - 1
+    val viewWorld = MercatorMath.latLonToWorldPixel(viewLat, viewLon, zoom)
+
+    val halfDiag = hypot(widthPx, heightPx) / 2.0
+    val minTileX = floor((viewWorld.x - halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
+    val maxTileX = ceil((viewWorld.x + halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
+    val minTileY = floor((viewWorld.y - halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
+    val maxTileY = ceil((viewWorld.y + halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
+
+    val keys = LinkedHashSet<MBTilesReader.TileKey>()
+    for (tx in minTileX..maxTileX) {
+        for (ty in minTileY..maxTileY) {
+            if (!reader.isKnownMissing(tileZoom, tx, ty)) {
+                keys.add(MBTilesReader.TileKey(tileZoom, tx, ty))
+            } else if (tileZoom > reader.metadata.minZoom) {
+                val parentZ = tileZoom - 1
+                val parentX = tx shr 1
+                val parentY = ty shr 1
+                if (!reader.isKnownMissing(parentZ, parentX, parentY)) {
+                    keys.add(MBTilesReader.TileKey(parentZ, parentX, parentY))
+                }
+            }
+        }
+    }
+    return keys
+}
+
 private data class TileDrawResult(val drawn: Int, val pending: Int)
 
 private fun DrawScope.drawRevealCircle(center: Offset, radiusPx: Float, brush: Brush) {
@@ -766,12 +825,11 @@ private fun DrawScope.drawRevealCircle(center: Offset, radiusPx: Float, brush: B
     }
 }
 
-private fun DrawScope.drawOfflineTilesAsync(
+private fun DrawScope.drawCachedOfflineTiles(
     reader: MBTilesReader,
     zoom: Double,
     playerWorld: MercatorMath.WorldPixel,
     center: Offset,
-    onTileLoaded: () -> Unit,
 ): TileDrawResult {
     val tileZoom = floor(zoom).toInt().coerceIn(reader.metadata.minZoom, reader.metadata.maxZoom)
     val scaleFactor = 2.0.pow(zoom - tileZoom)
@@ -807,7 +865,6 @@ private fun DrawScope.drawOfflineTilesAsync(
             }
 
             if (!reader.isKnownMissing(tileZoom, tx, ty)) {
-                reader.requestTileAsync(tileZoom, tx, ty, onTileLoaded)
                 pendingCount++
             }
 
@@ -832,9 +889,6 @@ private fun DrawScope.drawOfflineTilesAsync(
                         filterQuality = FilterQuality.Low,
                     )
                     drawnCount++
-                } else if (reader.isKnownMissing(tileZoom, tx, ty) && !reader.isKnownMissing(parentZ, parentX, parentY)) {
-                    reader.requestTileAsync(parentZ, parentX, parentY, onTileLoaded)
-                    pendingCount++
                 }
             }
         }
