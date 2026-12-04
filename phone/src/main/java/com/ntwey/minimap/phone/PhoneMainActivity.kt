@@ -1,4 +1,4 @@
-package com.ntwey.minimap.mobile
+package com.ntwey.minimap.phone
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -45,7 +45,7 @@ private val TealAccent = Color(0xFF5EEAD4)
 private val SurfaceDark = Color(0xFF141920)
 private val MutedSlate = Color(0xFF94A3B8)
 
-class MobileMainActivity : ComponentActivity() {
+class PhoneMainActivity : ComponentActivity() {
 
     private val viewModel: CompanionViewModel by viewModels()
 

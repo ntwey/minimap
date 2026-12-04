@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mobile_app_name">Minimap Begleiter</string>
+    <string name="mobile_subtitle">Offline-Stadtpakete senden &amp; Fortschritt deiner Pixel Watch 3 sichern</string>
+    <string name="mobile_watch_connected">Verbunden: %1$s</string>
+    <string name="mobile_watch_disconnected">Keine Wear OS Uhr verbunden</string>
+    <string name="mobile_refresh">Aktualisieren</string>
+    <string name="mobile_section_city_pack">Stadtpaket-Übertragung</string>
+    <string name="mobile_city_pack_hint">Wähle .mbtiles-, _pois.json- und _walk_graph.json-Dateien aus Downloads oder Drive aus, um sie direkt an deine Uhr zu senden — ganz ohne ADB.</string>
+    <string name="mobile_pick_files">Stadtpaket-Dateien senden</string>
+    <string name="mobile_transferring">Sende %1$s (%2$d%%)</string>
+    <string name="mobile_section_backup">Fortschritt sichern &amp; wiederherstellen</string>
+    <string name="mobile_backup_hint">Sichere deine erkundeten Fog-of-War-Zellen und entdeckten Wahrzeichen lokal auf deinem Smartphone.</string>
+    <string name="mobile_backup_now">Uhr-Fortschritt sichern</string>
+    <string name="mobile_restore">Wiederherstellen</string>
+    <string name="mobile_no_backups">Noch keine Sicherungen auf diesem Smartphone gespeichert.</string>
+</resources>

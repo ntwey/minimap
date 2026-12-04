@@ -8,13 +8,16 @@ import com.google.android.gms.wearable.WearableListenerService
 import com.ntwey.minimap.data.CityPackLoader
 import com.ntwey.minimap.data.db.AppDatabase
 import com.ntwey.minimap.location.TrackingStateBus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -46,10 +49,18 @@ class CityPackReceiverService : WearableListenerService() {
                         Log.w(TAG, "Ignoring unknown channel path: $path")
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (err: Exception) {
                 Log.e(TAG, "Channel handling failed for $path", err)
             } finally {
-                runCatching { Wearable.getChannelClient(applicationContext).close(channel).await() }
+                withContext(NonCancellable) {
+                    try {
+                        Wearable.getChannelClient(applicationContext).close(channel).await()
+                    } catch (_: Exception) {
+                        // Best-effort channel cleanup
+                    }
+                }
             }
         }
     }
@@ -134,8 +145,16 @@ class CityPackReceiverService : WearableListenerService() {
                 }
                 Log.i(TAG, "Exported progress backup (${visitedCells.size} cells, ${discoveredPois.size} POIs)")
             } finally {
-                runCatching { channelClient.close(channel).await() }
+                withContext(NonCancellable) {
+                    try {
+                        channelClient.close(channel).await()
+                    } catch (_: Exception) {
+                        // Best-effort channel cleanup
+                    }
+                }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (err: Exception) {
             Log.e(TAG, "Failed exporting progress backup to phone", err)
         }

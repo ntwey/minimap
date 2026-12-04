@@ -38,6 +38,7 @@ private class SharedPrefsBooleanStore(context: Context) : BooleanPreferenceStore
  */
 object TrackingPreferences {
     internal const val KEY_ENABLED_BY_USER = "tracking_enabled_by_user"
+    internal const val KEY_LOCATION_PERMISSION_ASKED = "location_permission_asked"
 
     internal fun isEnabledByUser(store: BooleanPreferenceStore): Boolean =
         store.getBoolean(KEY_ENABLED_BY_USER, true)
@@ -46,11 +47,25 @@ object TrackingPreferences {
         store.putBoolean(KEY_ENABLED_BY_USER, enabled)
     }
 
+    internal fun hasAskedLocationPermission(store: BooleanPreferenceStore): Boolean =
+        store.getBoolean(KEY_LOCATION_PERMISSION_ASKED, false)
+
+    internal fun markLocationPermissionAsked(store: BooleanPreferenceStore) {
+        store.putBoolean(KEY_LOCATION_PERMISSION_ASKED, true)
+    }
+
     fun isEnabledByUser(context: Context): Boolean =
         isEnabledByUser(SharedPrefsBooleanStore(context))
 
     fun setEnabledByUser(context: Context, enabled: Boolean) {
         setEnabledByUser(SharedPrefsBooleanStore(context), enabled)
+    }
+
+    fun hasAskedLocationPermission(context: Context): Boolean =
+        hasAskedLocationPermission(SharedPrefsBooleanStore(context))
+
+    fun markLocationPermissionAsked(context: Context) {
+        markLocationPermissionAsked(SharedPrefsBooleanStore(context))
     }
 }
 

@@ -63,6 +63,9 @@ interface MinimapDao {
     @Query("SELECT COUNT(*) FROM visited_cells")
     fun observeVisitedCellCount(): Flow<Int>
 
+    @Query("SELECT MAX(rowid) FROM visited_cells")
+    fun observeVisitedCellMaxRowId(): Flow<Long?>
+
     @Query("DELETE FROM visited_cells")
     suspend fun clearVisitedCells()
 

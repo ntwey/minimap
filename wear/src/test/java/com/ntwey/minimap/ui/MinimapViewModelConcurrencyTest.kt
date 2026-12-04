@@ -71,6 +71,9 @@ class MinimapViewModelConcurrencyTest {
         override suspend fun getAllVisitedCells(): List<VisitedCellEntity> = cells.toList()
 
         override fun observeVisitedCellCount(): Flow<Int> = cellsFlow.map { it.size }
+        override fun observeVisitedCellMaxRowId(): Flow<Long?> = cellsFlow.map { list ->
+            if (list.isEmpty()) null else list.size.toLong()
+        }
 
         override suspend fun clearVisitedCells() {
             cells.clear()
@@ -317,5 +320,56 @@ class MinimapViewModelConcurrencyTest {
 
         controller.close()
         controllerScope.cancel()
+    }
+
+    @Test
+    fun mapPreferencesPersistAcrossControllerRecreation() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dao = FakeMinimapDao()
+        val packSource = FakePackDataSource(dao = dao, poisToImport = samplePois)
+        val inMemoryStore = object : com.ntwey.minimap.data.SettingsStore {
+            var current = com.ntwey.minimap.data.AppSettings()
+            override fun load() = current
+            override fun save(settings: com.ntwey.minimap.data.AppSettings) {
+                current = settings
+            }
+        }
+
+        val scope1 = CoroutineScope(SupervisorJob() + dispatcher)
+        val c1 = MinimapController(
+            scope = scope1,
+            dao = dao,
+            packSource = packSource,
+            settingsStore = inMemoryStore,
+            ioDispatcher = dispatcher,
+            defaultDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+        c1.toggleHeadingUp()
+        c1.adjustZoom(-1.0f)
+        c1.toggleInterestedPoi("zytglogge")
+        advanceUntilIdle()
+        val savedZoom = c1.uiState.value.zoom
+        c1.close()
+        scope1.cancel()
+
+        // Recreate controller after simulated process death -> state restores from SettingsStore
+        val scope2 = CoroutineScope(SupervisorJob() + dispatcher)
+        val c2 = MinimapController(
+            scope = scope2,
+            dao = dao,
+            packSource = packSource,
+            settingsStore = inMemoryStore,
+            ioDispatcher = dispatcher,
+            defaultDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        assertTrue(c2.uiState.value.headingUp)
+        assertEquals(savedZoom, c2.uiState.value.zoom, 0.001f)
+        assertEquals("zytglogge", c2.uiState.value.interestedPoiId)
+
+        c2.close()
+        scope2.cancel()
     }
 }

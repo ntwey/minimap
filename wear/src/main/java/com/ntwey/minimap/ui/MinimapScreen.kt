@@ -124,10 +124,12 @@ fun MinimapScreen(
 
     val nearestSummary = state.nearestUndiscovered
     val canvasContentDesc = if (nearestSummary != null) {
-        stringResource(
-            R.string.cd_minimap_canvas_nearest,
+        val distMeters = nearestSummary.second.roundToInt()
+        androidx.compose.ui.res.pluralStringResource(
+            R.plurals.cd_minimap_canvas_nearest,
+            distMeters,
             nearestSummary.first.name,
-            nearestSummary.second.roundToInt(),
+            distMeters,
         )
     } else {
         stringResource(R.string.cd_minimap_canvas_empty)
@@ -141,11 +143,11 @@ fun MinimapScreen(
         MinimapCanvas(
             state = state,
             tileReader = tileReader,
-            azimuthDegrees = azimuthDegrees,
             onPoiTap = onPoiTap,
             modifier = Modifier.semantics {
                 contentDescription = canvasContentDesc
             },
+            azimuthDegrees = azimuthDegrees,
         )
 
         // Top discovery progress & live zoom pill (+ GPS mode toggle & active walking target readout)
@@ -157,8 +159,9 @@ fun MinimapScreen(
                 .align(Alignment.TopCenter)
                 .padding(top = 8.dp),
         ) {
-            val progressDesc = stringResource(
-                R.string.cd_progress_pill,
+            val progressDesc = androidx.compose.ui.res.pluralStringResource(
+                R.plurals.cd_progress_pill,
+                state.totalPoiCount,
                 state.discoveredCount,
                 state.totalPoiCount,
                 state.zoom,

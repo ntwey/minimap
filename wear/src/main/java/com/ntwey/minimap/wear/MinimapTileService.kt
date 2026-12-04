@@ -96,6 +96,7 @@ class MinimapTileService : TileService() {
             .build()
 
         val layout = PrimaryLayout.Builder(requestParams.deviceConfiguration)
+            .setResponsiveContentInsetEnabled(true)
             .setPrimaryLabelTextContent(
                 Text.Builder(this@MinimapTileService, getString(R.string.app_name))
                     .setTypography(Typography.TYPOGRAPHY_TITLE3)

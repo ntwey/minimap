@@ -85,26 +85,28 @@ class MBTilesReader(val file: File) : Closeable {
 
     private fun readMetadata(): Metadata {
         val map = mutableMapOf<String, String>()
-        runCatching {
+        try {
             db.rawQuery("SELECT name, value FROM metadata", null).use { cursor ->
                 while (cursor.moveToNext()) {
                     map[cursor.getString(0)] = cursor.getString(1)
                 }
             }
-        }.onFailure { err ->
+        } catch (err: android.database.sqlite.SQLiteException) {
             Log.w(TAG, "Failed reading metadata table from ${file.name}", err)
         }
 
         // Cross-check actual zoom range present in the tiles table
         var actualMinZ: Int? = null
         var actualMaxZ: Int? = null
-        runCatching {
+        try {
             db.rawQuery("SELECT MIN(zoom_level), MAX(zoom_level) FROM tiles", null).use { cursor ->
                 if (cursor.moveToFirst() && !cursor.isNull(0) && !cursor.isNull(1)) {
                     actualMinZ = cursor.getInt(0)
                     actualMaxZ = cursor.getInt(1)
                 }
             }
+        } catch (err: android.database.sqlite.SQLiteException) {
+            Log.w(TAG, "Failed reading zoom bounds from ${file.name}", err)
         }
 
         val centerParts = map["center"]?.split(",")?.map { it.trim() }
@@ -219,16 +221,17 @@ class MBTilesReader(val file: File) : Closeable {
     private fun decodeTileFromDb(key: TileKey): CachedTile? {
         if (closed || !db.isOpen) return null
         val tmsY = MercatorMath.xyzToTms(key.z, key.y)
-        val blob: ByteArray = runCatching {
+        val blob: ByteArray = try {
             db.rawQuery(
                 "SELECT tile_data FROM tiles WHERE zoom_level = ? AND tile_column = ? AND tile_row = ?",
                 arrayOf(key.z.toString(), key.x.toString(), tmsY.toString()),
             ).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getBlob(0) else null
             }
-        }.onFailure { err ->
+        } catch (err: android.database.sqlite.SQLiteException) {
             Log.w(TAG, "Tile query failed for z=${key.z} x=${key.x} y=${key.y}", err)
-        }.getOrNull() ?: return null
+            null
+        } ?: return null
 
         if (blob.isEmpty() || blob.size > MAX_TILE_BLOB_BYTES) {
             Log.w(TAG, "Rejected tile z=${key.z} x=${key.x} y=${key.y} with invalid blob size (${blob.size} B)")

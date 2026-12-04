@@ -39,6 +39,14 @@ class TrackingPreferencesTest {
     }
 
     @Test
+    fun locationPermissionAskedFlagDefaultsFalseAndPersists() {
+        val store = InMemoryBooleanStore()
+        assertFalse(TrackingPreferences.hasAskedLocationPermission(store))
+        TrackingPreferences.markLocationPermissionAsked(store)
+        assertTrue(TrackingPreferences.hasAskedLocationPermission(store))
+    }
+
+    @Test
     fun sequentialFixBatchQueuePreservesStrictFifoOrderAcrossMultiThreadedDispatchers() = runBlocking {
         val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         val processedTimestamps = Collections.synchronizedList(mutableListOf<Long>())

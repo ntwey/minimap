@@ -41,9 +41,9 @@ import kotlin.math.roundToInt
 @Composable
 fun AmbientMinimapView(
     state: MinimapUiState,
+    modifier: Modifier = Modifier,
     burnInProtectionRequired: Boolean = false,
     ambientTick: Int = 0,
-    modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val northTextSizePx = with(density) { 10.sp.toPx() }

@@ -9,7 +9,7 @@ val resolvedVersionCode = (findProperty("versionCode") as? String)?.toIntOrNull(
     ?: 1
 
 android {
-    namespace = "com.ntwey.minimap.mobile"
+    namespace = "com.ntwey.minimap.phone"
     compileSdk = 35
 
     defaultConfig {
