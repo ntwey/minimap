@@ -1,8 +1,6 @@
 package com.ntwey.minimap.ui
 
 import android.app.Application
-import android.os.VibrationEffect
-import android.os.VibratorManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.ntwey.minimap.data.CityPackLoader
@@ -18,9 +16,15 @@ import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.data.tiles.MercatorMath
 import com.ntwey.minimap.location.FogConfig
 import com.ntwey.minimap.location.FogDiscoveryEngine
+import com.ntwey.minimap.location.HapticPatterns
+import com.ntwey.minimap.location.ProximitySonarEngine
 import com.ntwey.minimap.location.SimFogStore
 import com.ntwey.minimap.location.TrackingMode
 import com.ntwey.minimap.location.TrackingStateBus
+import com.ntwey.minimap.location.TurnCue
+import com.ntwey.minimap.location.TurnDirection
+import com.ntwey.minimap.location.TurnHapticDeduplicator
+import com.ntwey.minimap.location.TurnNavigationEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -59,6 +63,8 @@ data class MinimapUiState(
     val allowDiscoveredTarget: Boolean = false,
     val activeRoute: WalkRoute? = null,
     val nextStepBearingDegrees: Float? = null,
+    val upcomingTurn: TurnCue? = null,
+    val sonarIntensity: Float = 0f,
     val activeDiscovery: PoiEntity? = null,
     val explorationStats: ExplorationStats = ExplorationStats(),
 ) {
@@ -136,6 +142,9 @@ internal class MinimapController(
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val onShortTickHaptic: () -> Unit = {},
     private val onDiscoveryHaptic: () -> Unit = {},
+    private val onTurnHaptic: (TurnDirection) -> Unit = {},
+    private val onSonarHaptic: (Float) -> Unit = {},
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     private val _uiState = MutableStateFlow(MinimapUiState())
     val uiState: StateFlow<MinimapUiState> = _uiState.asStateFlow()
@@ -144,6 +153,8 @@ internal class MinimapController(
     val tileReader: StateFlow<MBTilesReader?> = _tileReader.asStateFlow()
 
     // All mutable fields below are confined strictly to `scope` (Main thread).
+    private val turnDeduplicator = TurnHapticDeduplicator()
+    private val proximitySonar = ProximitySonarEngine()
     private var walkGraph: WalkGraph? = null
     private var simFogStore: SimFogStore? = null
     private var dbPois: List<PoiEntity> = emptyList()
@@ -317,6 +328,7 @@ internal class MinimapController(
                     }
                     refreshVisibleFogCells()
                     recomputeActiveRoute()
+                    evaluateProximitySonar()
                 }
             }
         }
@@ -536,6 +548,39 @@ internal class MinimapController(
         lastRoutedPoiId = null
         lastRoutedLat = Double.NaN
         lastRoutedLon = Double.NaN
+        turnDeduplicator.reset()
+        _uiState.update { if (it.upcomingTurn == null) it else it.copy(upcomingTurn = null) }
+    }
+
+    private fun evaluateProximitySonar() {
+        val nearestDist = _uiState.value.nearestUndiscovered?.second
+        val intensity = proximitySonar.intensityForDistance(nearestDist)
+        if (_uiState.value.sonarIntensity != intensity) {
+            _uiState.update { it.copy(sonarIntensity = intensity) }
+        }
+        val pulse = proximitySonar.pollPulseIntensity(nearestDist, clockMs())
+        if (pulse != null) {
+            onSonarHaptic(pulse)
+        }
+    }
+
+    private fun publishRouteAndTurn(
+        targetId: String,
+        route: WalkRoute,
+        bearing: Float,
+    ) {
+        val turnCue = TurnNavigationEngine.detectUpcomingTurn(route)
+        _uiState.update { current ->
+            if (current.interestedPoiId != targetId) current
+            else current.copy(
+                activeRoute = route,
+                nextStepBearingDegrees = bearing,
+                upcomingTurn = turnCue,
+            )
+        }
+        if (turnDeduplicator.shouldAlert(turnCue) && turnCue != null) {
+            onTurnHaptic(turnCue.direction)
+        }
     }
 
     private fun recomputeActiveRoute(forceFull: Boolean = false) {
@@ -558,13 +603,7 @@ internal class MinimapController(
                 routeJob?.cancel()
                 val advanced = WalkRouter.advanceRouteFrom(start, existing)
                 val bearing = WalkRouter.nextGuidanceBearing(start, advanced)
-                _uiState.update { current ->
-                    if (current.interestedPoiId != target.id) current
-                    else current.copy(
-                        activeRoute = advanced,
-                        nextStepBearingDegrees = bearing,
-                    )
-                }
+                publishRouteAndTurn(target.id, advanced, bearing)
                 return
             }
         }
@@ -586,13 +625,7 @@ internal class MinimapController(
             lastRoutedPoiId = targetId
             lastRoutedLat = start.lat
             lastRoutedLon = start.lon
-            _uiState.update { current ->
-                if (current.interestedPoiId != targetId) current
-                else current.copy(
-                    activeRoute = route,
-                    nextStepBearingDegrees = bearing,
-                )
-            }
+            publishRouteAndTurn(targetId, route, bearing)
         }
     }
 
@@ -859,8 +892,10 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
         scope = viewModelScope,
         dao = dao,
         packSource = AndroidCityPackDataSource(cityPackLoader),
-        onShortTickHaptic = ::triggerShortTickHaptic,
-        onDiscoveryHaptic = ::triggerDiscoveryHaptic,
+        onShortTickHaptic = { HapticPatterns.playShortTick(application) },
+        onDiscoveryHaptic = { HapticPatterns.playDiscovery(application) },
+        onTurnHaptic = { dir -> HapticPatterns.playTurnCue(application, dir) },
+        onSonarHaptic = { intensity -> HapticPatterns.playSonarPulse(application, intensity) },
     )
 
     val uiState: StateFlow<MinimapUiState> = controller.uiState
@@ -876,18 +911,6 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     fun guideToPoi(poiId: String) = controller.guideToPoi(poiId)
     fun togglePinNearestPoi() = controller.togglePinNearestPoi()
     fun toggleSimWalk() = controller.toggleSimWalk()
-
-    private fun triggerShortTickHaptic() {
-        val vm = getApplication<Application>().getSystemService(VibratorManager::class.java) ?: return
-        vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(30L, VibrationEffect.DEFAULT_AMPLITUDE))
-    }
-
-    private fun triggerDiscoveryHaptic() {
-        val vm = getApplication<Application>().getSystemService(VibratorManager::class.java) ?: return
-        vm.defaultVibrator.vibrate(
-            VibrationEffect.createWaveform(longArrayOf(0, 60, 80, 120), -1)
-        )
-    }
 
     override fun onCleared() {
         controller.close()

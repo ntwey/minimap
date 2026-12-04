@@ -216,10 +216,12 @@ fun MinimapScreen(
                     } else {
                         stringResource(R.string.distance_m, meters)
                     }
-                    val routeLabel = if (route.isStreetRouted) {
-                        stringResource(R.string.route_chip_street, distText)
-                    } else {
-                        stringResource(R.string.route_chip_direct, distText)
+                    val turn = state.upcomingTurn
+                    val routeLabel = when {
+                        turn != null && turn.distanceMeters <= 45.0 ->
+                            stringResource(R.string.route_chip_turn, turn.direction.symbol, distText)
+                        route.isStreetRouted -> stringResource(R.string.route_chip_street, distText)
+                        else -> stringResource(R.string.route_chip_direct, distText)
                     }
                     val routeContentDesc = stringResource(R.string.cd_clear_route, distText)
                     Box(
@@ -242,6 +244,26 @@ fun MinimapScreen(
                                 text = routeLabel,
                                 color = CyanAccent,
                                 fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                }
+
+                // F3: "Witcher Senses" proximity indicator when within 150 m of an undiscovered '?'
+                if (state.sonarIntensity > 0f && state.activeRoute == null) {
+                    val nearestMeters = state.nearestUndiscovered?.second?.roundToInt()
+                    if (nearestMeters != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0xD90A0D10))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.sonar_nearby_badge, nearestMeters),
+                                color = GoldAccent,
+                                fontSize = 9.5.sp,
                                 fontWeight = FontWeight.Bold,
                             )
                         }
