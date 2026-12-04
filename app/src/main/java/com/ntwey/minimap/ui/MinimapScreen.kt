@@ -65,9 +65,11 @@ fun MinimapScreen(
     onToggleTracking: () -> Unit,
     onResetProgress: () -> Unit,
     onPoiTap: (String) -> Unit,
+    onGuideToPoi: (String) -> Unit = onPoiTap,
     onTogglePinNearest: () -> Unit,
     onToggleHeadingUp: () -> Unit,
     onToggleSimWalk: () -> Unit,
+    onOverlayOpenChanged: (Boolean) -> Unit = {},
 ) {
     if (isAmbient) {
         AmbientMinimapView(
@@ -79,6 +81,21 @@ fun MinimapScreen(
     }
 
     var showResetConfirm by remember { mutableStateOf(false) }
+    var showCodex by remember { mutableStateOf(false) }
+
+    val hasBlockingOverlay = showCodex || showResetConfirm || (!hasLocationPermission && !state.isSimWalking)
+    androidx.compose.runtime.LaunchedEffect(hasBlockingOverlay) {
+        onOverlayOpenChanged(hasBlockingOverlay)
+    }
+
+    if (showCodex) {
+        LandmarkCodexScreen(
+            state = state,
+            onGuideToPoi = onGuideToPoi,
+            onClose = { showCodex = false },
+        )
+        return
+    }
 
     val nearestSummary = state.nearestUndiscovered
     val canvasContentDesc = if (nearestSummary != null) {
@@ -106,7 +123,7 @@ fun MinimapScreen(
         )
 
         // Top discovery progress & live zoom pill (+ GPS mode toggle & active walking target readout)
-        // Long-press the progress pill to open the Reset Progress confirmation dialog.
+        // Tap the progress pill to open the Landmark Codex; long-press to open Reset Progress.
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -129,7 +146,7 @@ fun MinimapScreen(
                         contentDescription = progressDesc
                     }
                     .combinedClickable(
-                        onClick = {},
+                        onClick = { showCodex = true },
                         onLongClick = { showResetConfirm = true },
                     ),
             ) {

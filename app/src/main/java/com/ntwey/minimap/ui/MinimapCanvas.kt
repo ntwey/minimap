@@ -17,6 +17,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -293,12 +294,30 @@ fun MinimapCanvas(
                 center = center,
                 style = Stroke(width = hud.innerRingStrokePx),
             )
+            val bezelRadius = radius - hud.bezelInsetPx
             drawCircle(
                 color = RingStroke,
-                radius = radius - hud.bezelInsetPx,
+                radius = bezelRadius,
                 center = center,
                 style = Stroke(width = hud.bezelStrokePx),
             )
+
+            // F7: Outer bezel landmark completion arc (sweeps clockwise from 12 o'clock)
+            val completion = state.explorationStats.landmarkCompletionFraction
+            if (completion > 0f) {
+                val arcColor = if (completion >= 0.999f) DiscoveredTeal else WitcherGold.copy(alpha = 0.78f)
+                val topLeft = Offset(center.x - bezelRadius, center.y - bezelRadius)
+                val arcSize = Size(bezelRadius * 2f, bezelRadius * 2f)
+                drawArc(
+                    color = arcColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f * completion,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = Stroke(width = hud.bezelStrokePx * 1.45f, cap = StrokeCap.Round),
+                )
+            }
 
             // Witcher-style dotted street walking trail to the marked Interested '?' POI
             state.activeRoute?.let { route ->
@@ -346,15 +365,25 @@ fun MinimapCanvas(
                 val ry = dx * sinR + dy * cosR
                 val distPx = hypot(rx, ry)
                 val screenPos = Offset(center.x + rx, center.y + ry)
-                val isInterested = poi.id == state.interestedPoiId && !poi.discovered
+                val isInterested = poi.id == state.interestedPoiId &&
+                    (state.allowDiscoveredTarget || !poi.discovered)
 
                 if (distPx <= visibleLimit) {
                     when {
-                        poi.discovered -> drawDiscoveredMarker(screenPos, hud)
+                        poi.discovered -> {
+                            if (isInterested) {
+                                drawCircle(
+                                    color = GuidanceCyan.copy(alpha = 0.30f),
+                                    radius = hud.interestedGlowRadiusPx,
+                                    center = screenPos,
+                                )
+                            }
+                            drawDiscoveredMarker(screenPos, hud)
+                        }
                         isInterested -> drawInterestedQuestionMark(screenPos, interestedQuestionPaint, hud)
                         else -> drawUndiscoveredQuestionMark(screenPos, questionPaint, hud)
                     }
-                } else if (!poi.discovered) {
+                } else if (!poi.discovered || isInterested) {
                     val angle = atan2(ry, rx)
                     // Interested POI always sorts ahead of non-interested POIs
                     val score = if (isInterested) -1e12 + distPx.toDouble() else distPx.toDouble()
