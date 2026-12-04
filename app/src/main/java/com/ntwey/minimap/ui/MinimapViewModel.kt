@@ -362,6 +362,12 @@ internal class MinimapController(
                 showDiscoveryBanner(poi)
             }
         }
+
+        scope.launch {
+            TrackingStateBus.cityPackSynced.collect {
+                reloadCityPackIfChanged()
+            }
+        }
     }
 
     private fun maybeSwitchCityPackForLocation(lat: Double, lon: Double) {

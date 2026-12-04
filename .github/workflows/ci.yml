@@ -25,7 +25,7 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests, Android Lint & assemble debug APK
+      - name: Run unit tests, Android Lint & assemble debug APKs (Wear + Mobile)
         run: ./gradlew testDebugUnitTest lintDebug assembleDebug
 
   python-tools:
