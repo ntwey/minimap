@@ -30,10 +30,12 @@ Explore any city on foot with an offline street map hidden behind a persistent *
    python3 tools/pack_city.py "Bern"
    # Optional: add --push to automatically send both files to your Pixel Watch 3!
    ```
-2. **Build & install the Wear OS app on your Pixel Watch 3** (open the repo root in Android Studio, or via Wireless ADB):
+2. **Build & install the Wear OS watch app (`:wear`) and optional Android phone companion (`:phone`):**
    ```bash
    ./gradlew assembleDebug
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   adb install -r wear/build/outputs/apk/debug/wear-debug.apk
+   # Optional: install the Android phone companion app to transfer city packs without ADB:
+   adb install -r phone/build/outputs/apk/debug/phone-debug.apk
    ```
 3. **Push your offline city pack to the watch** (or use `--push` in step 1):
    ```bash

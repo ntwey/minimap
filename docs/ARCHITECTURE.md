@@ -49,7 +49,7 @@ flowchart TD
 ### Suggested Package Layout
 
 ```text
-app/src/main/java/com/ntwey/minimap/
+wear/src/main/java/com/ntwey/minimap/
 ├── data/
 │   ├── tiles/
 │   │   ├── MBTilesReader.kt        # Reads PNG/WebP blobs from SQLite .mbtiles + LruCache

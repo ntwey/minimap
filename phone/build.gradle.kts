@@ -13,7 +13,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        // Must match the Wear OS :app applicationId for Play Services Wearable Data Layer routing
+        // Must match the Wear OS :wear applicationId for Play Services Wearable Data Layer routing
         applicationId = "com.ntwey.minimap"
         minSdk = 26
         targetSdk = 35

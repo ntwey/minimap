@@ -21,7 +21,7 @@ import java.io.FileOutputStream
 
 /**
  * Watch-side Wear OS Data Layer receiver (F9):
- * - Streams city-pack files (`.mbtiles`, `_pois.json`, `_walk_graph.json`) sent from the `:mobile`
+ * - Streams city-pack files (`.mbtiles`, `_pois.json`, `_walk_graph.json`) sent from the `:phone`
  *   companion app directly into `files/maps/` atomically (no `adb push` required!).
  * - Handles progress backup export (`/minimap/backup/request` -> `/minimap/backup/export`) and
  *   progress restore (`/minimap/backup/restore`).

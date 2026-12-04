@@ -4,7 +4,7 @@ import com.ntwey.minimap.data.db.VisitedCellEntity
 
 /**
  * Shared Wear OS Data Layer protocol constants, filename/size validation, and progress backup
- * JSON codec used by [CityPackReceiverService] on the watch and the `:mobile` companion app (F9).
+ * JSON codec used by [CityPackReceiverService] on the watch and the `:phone` companion app (F9).
  */
 object CityPackTransferProtocol {
     const val PATH_PREFIX = "/minimap"

@@ -18,7 +18,7 @@ Step-by-step instructions to configure Android Studio, connect your **Pixel Watc
 
 1. Create a new project: **Wear OS → Empty Wear App** (Kotlin DSL).
 2. Set `minSdk = 34`, `compileSdk = 35`, `targetSdk = 34` (or `35`).
-3. Add core dependencies in `app/build.gradle.kts`:
+3. Add core dependencies in `wear/build.gradle.kts`:
 
 ```kotlin
 dependencies {
@@ -36,7 +36,7 @@ dependencies {
 }
 ```
 
-4. Declare standalone watch metadata, Wear OS 5 location permissions, and the foreground service in `app/src/main/AndroidManifest.xml`:
+4. Declare standalone watch metadata, Wear OS 5 location permissions, and the foreground service in `wear/src/main/AndroidManifest.xml`:
 
 ```xml
 <uses-feature android:name="android.hardware.type.watch" />
