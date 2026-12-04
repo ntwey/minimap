@@ -85,6 +85,9 @@ class BoundingBox:
             )
 
 
+SUPPORTED_NAME_LANGS = ("en", "de", "fr", "it", "es", "ja", "zh")
+
+
 @dataclass(frozen=True)
 class PoiCandidate:
     """Internal representation of a parsed POI before final serialization."""
@@ -96,9 +99,10 @@ class PoiCandidate:
     lon: float
     hint: str
     score: int
+    localized_names: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "id": self.id,
             "name": self.name,
             "category": self.category,
@@ -106,6 +110,9 @@ class PoiCandidate:
             "lon": round(self.lon, 6),
             "hint": self.hint,
         }
+        if self.localized_names:
+            out["names"] = dict(self.localized_names)
+        return out
 
 
 def parse_bbox_arg(raw: str) -> BoundingBox:
@@ -699,6 +706,15 @@ def extract_candidates(
         hint = build_hint(tags, category)
         score = score_poi(tags, category)
 
+        lang_keys = list(SUPPORTED_NAME_LANGS)
+        if preferred_lang and preferred_lang.lower() not in lang_keys:
+            lang_keys.append(preferred_lang.lower())
+        localized: list[tuple[str, str]] = []
+        for lang in lang_keys:
+            val = tags.get(f"name:{lang}")
+            if val and val.strip():
+                localized.append((lang, " ".join(val.split())))
+
         candidates.append(
             PoiCandidate(
                 id=poi_id,
@@ -708,6 +724,7 @@ def extract_candidates(
                 lon=float(lon),
                 hint=hint,
                 score=score,
+                localized_names=tuple(localized),
             )
         )
 

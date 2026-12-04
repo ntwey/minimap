@@ -31,6 +31,27 @@ class CityPackLoaderTest {
     }
 
     @Test
+    fun parsePoisJsonResolvesLocalizedNamesByDeviceLanguage() {
+        val raw = """
+            [
+              {
+                "id": "osm_munster",
+                "name": "Berner Münster",
+                "names": {"en": "Bern Minster", "de": "Berner Münster", "fr": "Collégiale de Berne"},
+                "category": "church",
+                "lat": 46.9472,
+                "lon": 7.4514,
+                "hint": "Gothic cathedral"
+              }
+            ]
+        """.trimIndent()
+
+        assertEquals("Bern Minster", CityPackLoader.parsePoisJson(raw, preferredLang = "en").first().name)
+        assertEquals("Collégiale de Berne", CityPackLoader.parsePoisJson(raw, preferredLang = "fr").first().name)
+        assertEquals("Berner Münster", CityPackLoader.parsePoisJson(raw, preferredLang = "ja").first().name)
+    }
+
+    @Test
     fun walkGraphRejectsNonFiniteAndOutOfRangeCoordinatesAndOversizedFiles() {
         assertThrows(IllegalArgumentException::class.java) {
             WalkGraph.fromJson("""{"nodes":[[95.0,7.44],[46.94,7.45]],"edges":[[0,1,10]]}""")

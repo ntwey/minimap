@@ -217,6 +217,35 @@ class TestOverpassQueryAndParsing(unittest.TestCase):
                 },
             )
 
+    def test_exports_multilingual_names_map(self) -> None:
+        raw = {
+            "elements": [
+                {
+                    "type": "way",
+                    "id": 42,
+                    "center": {"lat": 46.9472, "lon": 7.4514},
+                    "tags": {
+                        "name": "Berner Münster",
+                        "name:en": "Bern Minster",
+                        "name:fr": "Collégiale de Berne",
+                        "name:de": "Berner Münster",
+                        "historic": "monument",
+                    },
+                }
+            ]
+        }
+        candidates = fp.extract_candidates(raw)
+        self.assertEqual(len(candidates), 1)
+        payload = candidates[0].to_dict()
+        self.assertEqual(
+            payload["names"],
+            {
+                "en": "Bern Minster",
+                "de": "Berner Münster",
+                "fr": "Collégiale de Berne",
+            },
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
