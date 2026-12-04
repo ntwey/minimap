@@ -4,16 +4,22 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -35,10 +41,18 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.wear.compose.material.Text
+import com.ntwey.minimap.R
 import com.ntwey.minimap.data.db.VisitedCellEntity
 import com.ntwey.minimap.data.routing.WalkRoute
 import com.ntwey.minimap.data.tiles.MBTilesReader
@@ -63,6 +77,9 @@ private val FallbackLand = Color(0xFF0E141B)
 private val FallbackGrid = Color(0xFF223040)
 private val PlayerCone = Color(0x33E8B949)
 
+/** Zoom threshold at which discovered landmark name labels appear on the map (F5). */
+private const val LANDMARK_LABEL_MIN_ZOOM = 18.0f
+
 /**
  * Density-converted HUD dimensions & reusable scratch [Path] objects so the 60 Hz Canvas pass
  * respects 41mm/45mm watch densities & font scaling (fixes P5, P6) with zero per-frame allocations (fixes P7).
@@ -85,7 +102,9 @@ private class HudDrawResources(
     val interestedRadiusPx: Float,
     val interestedStrokePx: Float,
     val interestedBaselineShiftPx: Float,
-    val discoveredDiamondRadiusPx: Float,
+    val discoveredBadgeRadiusPx: Float,
+    val discoveredGlyphBaselineShiftPx: Float,
+    val discoveredLabelOffsetPx: Float,
     val discoveredStrokePx: Float,
     val routeStreetWidthPx: Float,
     val routeDirectWidthPx: Float,
@@ -112,7 +131,6 @@ private class HudDrawResources(
 ) {
     val routePath = Path()
     val nextStepPath = Path()
-    val diamondPath = Path()
     val chevronPath = Path()
     val conePath = Path()
     val arrowPath = Path()
@@ -126,7 +144,8 @@ private class HudDrawResources(
  *    (decoded asynchronously off the UI thread) only appear inside explored areas.
  * 3. Unmasked HUD overlay: Witcher dotted street breadcrumb route toward the interested `?`,
  *    next-street guidance chevron, gold `?` markers (tap any `?` to mark interested),
- *    off-screen rim chevrons, bezel ring & player arrow.
+ *    discovered category icon badges & zoomed name labels (F5), Scout drag-to-pan + `◎`
+ *    re-center (F6), off-screen rim chevrons, bezel completion arc & player arrow.
  */
 @Composable
 fun MinimapCanvas(
@@ -139,6 +158,8 @@ fun MinimapCanvas(
     val questionTextPx = with(density) { 14.sp.toPx() }
     val interestedTextPx = with(density) { 15.sp.toPx() }
     val northTextPx = with(density) { 10.sp.toPx() }
+    val categoryGlyphTextPx = with(density) { 10.sp.toPx() }
+    val landmarkLabelTextPx = with(density) { 8.5.sp.toPx() }
     val shadowRadiusPx = with(density) { 2.dp.toPx() }
 
     val hud = remember(density) {
@@ -161,8 +182,10 @@ fun MinimapCanvas(
                 interestedRadiusPx = 8.5.dp.toPx(),
                 interestedStrokePx = 1.4.dp.toPx(),
                 interestedBaselineShiftPx = 5.5.sp.toPx(),
-                discoveredDiamondRadiusPx = 4.dp.toPx(),
-                discoveredStrokePx = 1.dp.toPx(),
+                discoveredBadgeRadiusPx = 6.5.dp.toPx(),
+                discoveredGlyphBaselineShiftPx = 3.5.sp.toPx(),
+                discoveredLabelOffsetPx = 14.dp.toPx(),
+                discoveredStrokePx = 1.1.dp.toPx(),
                 routeStreetWidthPx = 4.dp.toPx(),
                 routeDirectWidthPx = 1.8.dp.toPx(),
                 dotStreetSpacingPx = 7.5.dp.toPx(),
@@ -189,7 +212,16 @@ fun MinimapCanvas(
         }
     }
 
+    // F6: Scout mode camera center (null = locked onto live player position)
+    var scoutLat by remember { mutableStateOf<Double?>(null) }
+    var scoutLon by remember { mutableStateOf<Double?>(null) }
+    val isScouting = scoutLat != null && scoutLon != null
+    val viewLat = scoutLat ?: state.lat
+    val viewLon = scoutLon ?: state.lon
+
     val latestState by rememberUpdatedState(state)
+    val latestViewLat by rememberUpdatedState(viewLat)
+    val latestViewLon by rememberUpdatedState(viewLon)
     val latestOnPoiTap by rememberUpdatedState(onPoiTap)
     val latestTapRadiusPx by rememberUpdatedState(hud.poiTapRadiusPx)
 
@@ -222,6 +254,25 @@ fun MinimapCanvas(
         }
     }
 
+    val categoryGlyphPaint = remember(categoryGlyphTextPx) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#5EEAD4")
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = categoryGlyphTextPx
+        }
+    }
+
+    val landmarkLabelPaint = remember(landmarkLabelTextPx, shadowRadiusPx) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#E2E8F0")
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            textSize = landmarkLabelTextPx
+            setShadowLayer(shadowRadiusPx, 0f, 0f, android.graphics.Color.BLACK)
+        }
+    }
+
     val mapRotationDeg = if (state.headingUp) -state.azimuthDegrees else 0f
     val arrowRotationDeg = if (state.headingUp) 0f else state.azimuthDegrees
     val latestMapRotationDeg by rememberUpdatedState(mapRotationDeg)
@@ -232,43 +283,75 @@ fun MinimapCanvas(
             .clip(CircleShape)
             .background(Color.Black)
             .pointerInput(Unit) {
-                detectTapGestures { tapOffset ->
-                    val s = latestState
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    val zoomD = s.zoom.toDouble()
-                    val playerWorld = MercatorMath.latLonToWorldPixel(s.lat, s.lon, zoomD)
-                    val rotDeg = if (s.headingUp) -s.azimuthDegrees else 0f
-                    val rotRad = Math.toRadians(rotDeg.toDouble())
-                    val cosR = cos(rotRad).toFloat()
-                    val sinR = sin(rotRad).toFloat()
+                detectTapGestures(
+                    onDoubleTap = {
+                        // Double-tap re-centers immediately from Scout mode (F6)
+                        scoutLat = null
+                        scoutLon = null
+                    },
+                    onTap = { tapOffset ->
+                        val s = latestState
+                        val center = Offset(size.width / 2f, size.height / 2f)
+                        val zoomD = s.zoom.toDouble()
+                        val viewWorld = MercatorMath.latLonToWorldPixel(latestViewLat, latestViewLon, zoomD)
+                        val rotDeg = if (s.headingUp) -s.azimuthDegrees else 0f
+                        val rotRad = Math.toRadians(rotDeg.toDouble())
+                        val cosR = cos(rotRad).toFloat()
+                        val sinR = sin(rotRad).toFloat()
 
-                    var hitId: String? = null
-                    var bestDist = latestTapRadiusPx
-                    for (poi in s.pois) {
-                        if (poi.discovered) continue
-                        val poiWorld = MercatorMath.latLonToWorldPixel(poi.lat, poi.lon, zoomD)
-                        val dx = (poiWorld.x - playerWorld.x).toFloat()
-                        val dy = (poiWorld.y - playerWorld.y).toFloat()
-                        val screenPos = Offset(
-                            center.x + (dx * cosR - dy * sinR),
-                            center.y + (dx * sinR + dy * cosR),
-                        )
-                        val dist = hypot(tapOffset.x - screenPos.x, tapOffset.y - screenPos.y)
-                        if (dist < bestDist) {
-                            bestDist = dist
-                            hitId = poi.id
+                        var hitId: String? = null
+                        var bestDist = latestTapRadiusPx
+                        for (poi in s.pois) {
+                            if (poi.discovered) continue
+                            val poiWorld = MercatorMath.latLonToWorldPixel(poi.lat, poi.lon, zoomD)
+                            val dx = (poiWorld.x - viewWorld.x).toFloat()
+                            val dy = (poiWorld.y - viewWorld.y).toFloat()
+                            val screenPos = Offset(
+                                center.x + (dx * cosR - dy * sinR),
+                                center.y + (dx * sinR + dy * cosR),
+                            )
+                            val dist = hypot(tapOffset.x - screenPos.x, tapOffset.y - screenPos.y)
+                            if (dist < bestDist) {
+                                bestDist = dist
+                                hitId = poi.id
+                            }
                         }
-                    }
-                    if (hitId != null) {
-                        latestOnPoiTap(hitId)
-                    }
+                        if (hitId != null) {
+                            latestOnPoiTap(hitId)
+                        }
+                    },
+                )
+            }
+            .pointerInput(Unit) {
+                // F6: Drag-to-pan Scout mode (converts screen drag through inverse map rotation)
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    val s = latestState
+                    val zoomD = s.zoom.toDouble()
+                    val worldPx = MercatorMath.TILE_SIZE * 2.0.pow(zoomD)
+                    val curWorld = MercatorMath.latLonToWorldPixel(latestViewLat, latestViewLon, zoomD)
+
+                    val rotDeg = if (s.headingUp) -s.azimuthDegrees else 0f
+                    val invRad = Math.toRadians((-rotDeg).toDouble())
+                    val cosI = cos(invRad)
+                    val sinI = sin(invRad)
+
+                    val worldDx = -(dragAmount.x * cosI - dragAmount.y * sinI)
+                    val worldDy = -(dragAmount.x * sinI + dragAmount.y * cosI)
+                    val nextNx = ((curWorld.x + worldDx) / worldPx).coerceIn(0.0, 1.0)
+                    val nextNy = ((curWorld.y + worldDy) / worldPx).coerceIn(0.0, 1.0)
+                    val (nextLat, nextLon) = MercatorMath.normToLatLon(nextNx, nextNy)
+                    scoutLat = nextLat
+                    scoutLon = nextLon
                 }
             },
     ) {
         // Pass 1: Offscreen fog-masked map layer — skips recomposition & redraw on compass-only ticks!
         FogMaskedMapLayer(
-            lat = state.lat,
-            lon = state.lon,
+            viewLat = viewLat,
+            viewLon = viewLon,
+            playerLat = state.lat,
+            playerLon = state.lon,
             zoom = state.zoom,
             visibleFogCells = state.visibleFogCells,
             tileReader = tileReader,
@@ -282,6 +365,7 @@ fun MinimapCanvas(
             val center = Offset(size.width / 2f, size.height / 2f)
             val radius = size.minDimension / 2f
             val zoomD = state.zoom.toDouble()
+            val viewWorld = MercatorMath.latLonToWorldPixel(viewLat, viewLon, zoomD)
             val playerWorld = MercatorMath.latLonToWorldPixel(state.lat, state.lon, zoomD)
             val rotRad = Math.toRadians(mapRotationDeg.toDouble())
             val cosR = cos(rotRad).toFloat()
@@ -324,7 +408,7 @@ fun MinimapCanvas(
                 drawWalkingBreadcrumbs(
                     route = route,
                     zoom = zoomD,
-                    playerWorld = playerWorld,
+                    viewWorld = viewWorld,
                     center = center,
                     cosR = cosR,
                     sinR = sinR,
@@ -355,11 +439,12 @@ fun MinimapCanvas(
             var top2Angle = 0f
             var top2Interested = false
 
+            val showDiscoveredLabels = state.zoom >= LANDMARK_LABEL_MIN_ZOOM
             val visibleLimit = radius - hud.poiRimMarginPx
             for (poi in state.pois) {
                 val poiWorld = MercatorMath.latLonToWorldPixel(poi.lat, poi.lon, zoomD)
-                val dx = (poiWorld.x - playerWorld.x).toFloat()
-                val dy = (poiWorld.y - playerWorld.y).toFloat()
+                val dx = (poiWorld.x - viewWorld.x).toFloat()
+                val dy = (poiWorld.y - viewWorld.y).toFloat()
 
                 val rx = dx * cosR - dy * sinR
                 val ry = dx * sinR + dy * cosR
@@ -378,7 +463,15 @@ fun MinimapCanvas(
                                     center = screenPos,
                                 )
                             }
-                            drawDiscoveredMarker(screenPos, hud)
+                            // F5: Category icon badge + zoomed-in name label for discovered landmarks
+                            drawDiscoveredCategoryBadge(
+                                pos = screenPos,
+                                category = poi.category,
+                                label = if (showDiscoveredLabels) poi.name else null,
+                                glyphPaint = categoryGlyphPaint,
+                                labelPaint = landmarkLabelPaint,
+                                hud = hud,
+                            )
                         }
                         isInterested -> drawInterestedQuestionMark(screenPos, interestedQuestionPaint, hud)
                         else -> drawUndiscoveredQuestionMark(screenPos, questionPaint, hud)
@@ -410,17 +503,60 @@ fun MinimapCanvas(
                 drawRimChevron(center, rimRadius, top2Angle, top2Interested, hud)
             }
 
+            // Player screen position (center normally, projected offset while in Scout mode)
+            val playerDx = (playerWorld.x - viewWorld.x).toFloat()
+            val playerDy = (playerWorld.y - viewWorld.y).toFloat()
+            val playerScreenPos = Offset(
+                center.x + (playerDx * cosR - playerDy * sinR),
+                center.y + (playerDx * sinR + playerDy * cosR),
+            )
+
             // Next-street walking direction pointer right around the player (shows immediate turn!)
             state.nextStepBearingDegrees?.let { stepBearing ->
                 val screenStepAngle = stepBearing + mapRotationDeg
-                rotate(degrees = screenStepAngle, pivot = center) {
-                    drawNextStepPointer(center, hud)
+                rotate(degrees = screenStepAngle, pivot = playerScreenPos) {
+                    drawNextStepPointer(playerScreenPos, hud)
                 }
             }
 
             // Player vision cone + directional navigation arrow
-            rotate(degrees = arrowRotationDeg, pivot = center) {
-                drawPlayerArrow(center, hud)
+            rotate(degrees = arrowRotationDeg, pivot = playerScreenPos) {
+                drawPlayerArrow(playerScreenPos, hud)
+            }
+        }
+
+        // F6: Floating '◎' re-center button when scouting away from live GPS position
+        if (isScouting) {
+            val recenterDesc = stringResource(R.string.cd_scout_recenter)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 6.dp)
+                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    .semantics {
+                        role = Role.Button
+                        contentDescription = recenterDesc
+                    }
+                    .clickable {
+                        scoutLat = null
+                        scoutLon = null
+                    },
+            ) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(WitcherGold)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.scout_recenter_symbol),
+                        color = Color.Black,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
         }
     }
@@ -429,7 +565,7 @@ fun MinimapCanvas(
 private fun DrawScope.drawWalkingBreadcrumbs(
     route: WalkRoute,
     zoom: Double,
-    playerWorld: MercatorMath.WorldPixel,
+    viewWorld: MercatorMath.WorldPixel,
     center: Offset,
     cosR: Float,
     sinR: Float,
@@ -440,8 +576,8 @@ private fun DrawScope.drawWalkingBreadcrumbs(
 
     fun projectPoint(lat: Double, lon: Double): Offset {
         val world = MercatorMath.latLonToWorldPixel(lat, lon, zoom)
-        val dx = (world.x - playerWorld.x).toFloat()
-        val dy = (world.y - playerWorld.y).toFloat()
+        val dx = (world.x - viewWorld.x).toFloat()
+        val dy = (world.y - viewWorld.y).toFloat()
         return Offset(
             center.x + (dx * cosR - dy * sinR),
             center.y + (dx * sinR + dy * cosR),
@@ -518,8 +654,10 @@ private class BrushCache {
 
 @Composable
 private fun FogMaskedMapLayer(
-    lat: Double,
-    lon: Double,
+    viewLat: Double,
+    viewLon: Double,
+    playerLat: Double,
+    playerLon: Double,
     zoom: Float,
     visibleFogCells: List<VisitedCellEntity>,
     tileReader: MBTilesReader?,
@@ -547,8 +685,9 @@ private fun FogMaskedMapLayer(
 
         val center = Offset(size.width / 2f, size.height / 2f)
         val zoomD = zoom.toDouble()
-        val playerWorld = MercatorMath.latLonToWorldPixel(lat, lon, zoomD)
-        val mpp = MercatorMath.metersPerPixel(lat, zoomD)
+        val viewWorld = MercatorMath.latLonToWorldPixel(viewLat, viewLon, zoomD)
+        val playerWorld = MercatorMath.latLonToWorldPixel(playerLat, playerLon, zoomD)
+        val mpp = MercatorMath.metersPerPixel(viewLat, zoomD)
         val revealRadiusPx = (FogConfig.REVEAL_RADIUS_METERS / mpp)
             .toFloat()
             .coerceIn(2f, size.minDimension * 1.5f)
@@ -571,12 +710,16 @@ private fun FogMaskedMapLayer(
             }
         }
 
-        // Step A: Build feathered fog-clearing alpha mask (current position + all visited cells)
-        drawRevealCircle(center, revealRadiusPx, revealBrush)
+        // Step A: Build feathered fog-clearing alpha mask (current player position + visited cells)
+        val playerMaskPos = Offset(
+            center.x + (playerWorld.x - viewWorld.x).toFloat(),
+            center.y + (playerWorld.y - viewWorld.y).toFloat(),
+        )
+        drawRevealCircle(playerMaskPos, revealRadiusPx, revealBrush)
         for (cell in visibleFogCells) {
             val world = MercatorMath.fogCellToWorldPixel(cell.gx, cell.gy, zoomD)
-            val sx = center.x + (world.x - playerWorld.x).toFloat()
-            val sy = center.y + (world.y - playerWorld.y).toFloat()
+            val sx = center.x + (world.x - viewWorld.x).toFloat()
+            val sy = center.y + (world.y - viewWorld.y).toFloat()
             if (sx >= -revealRadiusPx && sx <= size.width + revealRadiusPx &&
                 sy >= -revealRadiusPx && sy <= size.height + revealRadiusPx
             ) {
@@ -592,7 +735,7 @@ private fun FogMaskedMapLayer(
             drawOfflineTilesAsync(
                 reader = tileReader,
                 zoom = zoomD,
-                playerWorld = playerWorld,
+                playerWorld = viewWorld,
                 center = center,
                 onTileLoaded = onTileLoaded,
             )
@@ -601,7 +744,7 @@ private fun FogMaskedMapLayer(
         }
         if (tileResult.drawn == 0 && tileResult.pending == 0) {
             drawFallbackGrid(
-                playerWorld = playerWorld,
+                playerWorld = viewWorld,
                 center = center,
                 spacing = fallbackGridSpacingPx,
                 strokeWidth = fallbackGridStrokePx,
@@ -768,17 +911,35 @@ private fun DrawScope.drawInterestedQuestionMark(
     }
 }
 
-private fun DrawScope.drawDiscoveredMarker(pos: Offset, hud: HudDrawResources) {
-    val r = hud.discoveredDiamondRadiusPx
-    val diamond = hud.diamondPath
-    diamond.reset()
-    diamond.moveTo(pos.x, pos.y - r)
-    diamond.lineTo(pos.x + r, pos.y)
-    diamond.lineTo(pos.x, pos.y + r)
-    diamond.lineTo(pos.x - r, pos.y)
-    diamond.close()
-    drawPath(diamond, color = DiscoveredTeal)
-    drawPath(diamond, color = Color.Black, style = Stroke(width = hud.discoveredStrokePx))
+private fun DrawScope.drawDiscoveredCategoryBadge(
+    pos: Offset,
+    category: String,
+    label: String?,
+    glyphPaint: Paint,
+    labelPaint: Paint,
+    hud: HudDrawResources,
+) {
+    val r = hud.discoveredBadgeRadiusPx
+    drawCircle(color = Color(0xD90A0D10), radius = r, center = pos)
+    drawCircle(
+        color = DiscoveredTeal,
+        radius = r,
+        center = pos,
+        style = Stroke(width = hud.discoveredStrokePx),
+    )
+    val glyph = ExplorationStatsCalculator.categoryGlyph(category)
+    drawIntoCanvas { canvas ->
+        canvas.nativeCanvas.drawText(glyph, pos.x, pos.y + hud.discoveredGlyphBaselineShiftPx, glyphPaint)
+        if (!label.isNullOrBlank()) {
+            val shortLabel = if (label.length > 16) label.take(15) + "…" else label
+            canvas.nativeCanvas.drawText(
+                shortLabel,
+                pos.x,
+                pos.y + hud.discoveredLabelOffsetPx,
+                labelPaint,
+            )
+        }
+    }
 }
 
 private fun DrawScope.drawRimChevron(
