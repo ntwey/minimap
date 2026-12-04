@@ -13,9 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -25,23 +23,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -49,97 +37,23 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material.Text
 import com.ntwey.minimap.R
-import com.ntwey.minimap.data.db.VisitedCellEntity
-import com.ntwey.minimap.data.routing.WalkRoute
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.data.tiles.MercatorMath
-import com.ntwey.minimap.location.FogConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.atan2
-import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.pow
-import kotlin.math.roundToInt
 import kotlin.math.sin
-
-private val WitcherGold = Color(0xFFE8B949)
-private val RouteBreadcrumb = Color(0xFFFFF4D2)
-private val RouteGlow = Color(0x55E8B949)
-private val GuidanceCyan = Color(0xFF38BDF8)
-private val DiscoveredTeal = Color(0xFF5EEAD4)
-private val RingStroke = Color(0xFF1F2937)
-private val FallbackLand = Color(0xFF0E141B)
-private val FallbackGrid = Color(0xFF223040)
-private val PlayerCone = Color(0x33E8B949)
 
 /** Zoom threshold at which discovered landmark name labels appear on the map (F5). */
 private const val LANDMARK_LABEL_MIN_ZOOM = 18.0f
-
-/**
- * Density-converted HUD dimensions & reusable scratch [Path] objects so the 60 Hz Canvas pass
- * respects 41mm/45mm watch densities & font scaling (fixes P5, P6) with zero per-frame allocations (fixes P7).
- */
-private class HudDrawResources(
-    val poiTapRadiusPx: Float,
-    val innerRingStrokePx: Float,
-    val bezelInsetPx: Float,
-    val bezelStrokePx: Float,
-    val northRimInsetPx: Float,
-    val northBaselineShiftPx: Float,
-    val poiRimMarginPx: Float,
-    val rimChevronInsetPx: Float,
-    val rimChevronTipOutPx: Float,
-    val rimChevronBaseInPx: Float,
-    val undiscoveredRadiusPx: Float,
-    val undiscoveredStrokePx: Float,
-    val undiscoveredBaselineShiftPx: Float,
-    val interestedGlowRadiusPx: Float,
-    val interestedRadiusPx: Float,
-    val interestedStrokePx: Float,
-    val interestedBaselineShiftPx: Float,
-    val discoveredBadgeRadiusPx: Float,
-    val discoveredGlyphBaselineShiftPx: Float,
-    val discoveredLabelOffsetPx: Float,
-    val discoveredStrokePx: Float,
-    val routeStreetWidthPx: Float,
-    val routeDirectWidthPx: Float,
-    val dotStreetSpacingPx: Float,
-    val dotDirectSpacingPx: Float,
-    val dotStreetRadiusPx: Float,
-    val dotDirectRadiusPx: Float,
-    val dotOutlineExtraPx: Float,
-    val nextStepOrbitPx: Float,
-    val nextStepTipPx: Float,
-    val nextStepHalfWidthPx: Float,
-    val nextStepBasePx: Float,
-    val nextStepNotchPx: Float,
-    val nextStepStrokePx: Float,
-    val coneHalfWidthPx: Float,
-    val coneLengthPx: Float,
-    val arrowTipPx: Float,
-    val arrowHalfWidthPx: Float,
-    val arrowBasePx: Float,
-    val arrowNotchPx: Float,
-    val arrowStrokePx: Float,
-    val fallbackGridSpacingPx: Float,
-    val fallbackGridStrokePx: Float,
-) {
-    val routePath = Path()
-    val nextStepPath = Path()
-    val chevronPath = Path()
-    val conePath = Path()
-    val arrowPath = Path()
-}
 
 /**
  * Circular OLED Witcher-style minimap renderer:
@@ -379,14 +293,14 @@ fun MinimapCanvas(
 
             // Subtle distance ring + outer bezel ring
             drawCircle(
-                color = RingStroke,
+                color = MinimapColors.RingStroke,
                 radius = radius * 0.56f,
                 center = center,
                 style = Stroke(width = hud.innerRingStrokePx),
             )
             val bezelRadius = radius - hud.bezelInsetPx
             drawCircle(
-                color = RingStroke,
+                color = MinimapColors.RingStroke,
                 radius = bezelRadius,
                 center = center,
                 style = Stroke(width = hud.bezelStrokePx),
@@ -395,7 +309,11 @@ fun MinimapCanvas(
             // F7: Outer bezel landmark completion arc (sweeps clockwise from 12 o'clock)
             val completion = state.explorationStats.landmarkCompletionFraction
             if (completion > 0f) {
-                val arcColor = if (completion >= 0.999f) DiscoveredTeal else WitcherGold.copy(alpha = 0.78f)
+                val arcColor = if (completion >= 0.999f) {
+                    MinimapColors.DiscoveredTeal
+                } else {
+                    MinimapColors.WitcherGold.copy(alpha = 0.78f)
+                }
                 val topLeft = Offset(center.x - bezelRadius, center.y - bezelRadius)
                 val arcSize = Size(bezelRadius * 2f, bezelRadius * 2f)
                 drawArc(
@@ -464,7 +382,7 @@ fun MinimapCanvas(
                         poi.discovered -> {
                             if (isInterested) {
                                 drawCircle(
-                                    color = GuidanceCyan.copy(alpha = 0.30f),
+                                    color = MinimapColors.GuidanceCyan.copy(alpha = 0.30f),
                                     radius = hud.interestedGlowRadiusPx,
                                     center = screenPos,
                                 )
@@ -553,7 +471,7 @@ fun MinimapCanvas(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(WitcherGold)
+                        .background(MinimapColors.WitcherGold)
                         .padding(horizontal = 9.dp, vertical = 5.dp),
                 ) {
                     Text(
@@ -566,480 +484,4 @@ fun MinimapCanvas(
             }
         }
     }
-}
-
-private fun DrawScope.drawWalkingBreadcrumbs(
-    route: WalkRoute,
-    zoom: Double,
-    viewWorld: MercatorMath.WorldPixel,
-    center: Offset,
-    cosR: Float,
-    sinR: Float,
-    hud: HudDrawResources,
-) {
-    val pts = route.points
-    if (pts.size < 2) return
-
-    fun projectPoint(lat: Double, lon: Double): Offset {
-        val world = MercatorMath.latLonToWorldPixel(lat, lon, zoom)
-        val dx = (world.x - viewWorld.x).toFloat()
-        val dy = (world.y - viewWorld.y).toFloat()
-        return Offset(
-            center.x + (dx * cosR - dy * sinR),
-            center.y + (dx * sinR + dy * cosR),
-        )
-    }
-
-    val first = projectPoint(pts[0].lat, pts[0].lon)
-    val path = hud.routePath
-    path.reset()
-    path.moveTo(first.x, first.y)
-    for (i in 1 until pts.size) {
-        val p = projectPoint(pts[i].lat, pts[i].lon)
-        path.lineTo(p.x, p.y)
-    }
-    drawPath(
-        path = path,
-        color = if (route.isStreetRouted) RouteGlow else Color(0x3394A3B8),
-        style = Stroke(
-            width = if (route.isStreetRouted) hud.routeStreetWidthPx else hud.routeDirectWidthPx,
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round,
-        ),
-    )
-
-    // Evenly-spaced Witcher-style breadcrumb dots streamed without intermediate List allocation (P7)
-    val dotSpacing = if (route.isStreetRouted) hud.dotStreetSpacingPx else hud.dotDirectSpacingPx
-    val dotRadius = if (route.isStreetRouted) hud.dotStreetRadiusPx else hud.dotDirectRadiusPx
-    val dotColor = if (route.isStreetRouted) RouteBreadcrumb else WitcherGold.copy(alpha = 0.7f)
-
-    var carry = dotSpacing // Start first dot slightly ahead of the player arrow
-    var a = first
-    for (i in 1 until pts.size) {
-        val b = projectPoint(pts[i].lat, pts[i].lon)
-        val segLen = hypot(b.x - a.x, b.y - a.y)
-        if (segLen >= 0.5f) {
-            var distAlong = carry
-            while (distAlong <= segLen) {
-                val t = distAlong / segLen
-                val px = a.x + (b.x - a.x) * t
-                val py = a.y + (b.y - a.y) * t
-                if (px >= -10f && px <= size.width + 10f && py >= -10f && py <= size.height + 10f) {
-                    drawCircle(
-                        color = Color.Black,
-                        radius = dotRadius + hud.dotOutlineExtraPx,
-                        center = Offset(px, py),
-                    )
-                    drawCircle(color = dotColor, radius = dotRadius, center = Offset(px, py))
-                }
-                distAlong += dotSpacing
-            }
-            carry = distAlong - segLen
-        }
-        a = b
-    }
-}
-
-private fun DrawScope.drawNextStepPointer(center: Offset, hud: HudDrawResources) {
-    val tipY = center.y - hud.nextStepOrbitPx
-    val pointer = hud.nextStepPath
-    pointer.reset()
-    pointer.moveTo(center.x, tipY - hud.nextStepTipPx)
-    pointer.lineTo(center.x + hud.nextStepHalfWidthPx, tipY + hud.nextStepBasePx)
-    pointer.lineTo(center.x, tipY + hud.nextStepNotchPx)
-    pointer.lineTo(center.x - hud.nextStepHalfWidthPx, tipY + hud.nextStepBasePx)
-    pointer.close()
-    drawPath(pointer, color = Color.Black, style = Stroke(width = hud.nextStepStrokePx))
-    drawPath(pointer, color = GuidanceCyan)
-}
-
-private class BrushCache {
-    var radiusPx: Int = -1
-    var brush: Brush? = null
-}
-
-@Composable
-private fun FogMaskedMapLayer(
-    viewLat: Double,
-    viewLon: Double,
-    playerLat: Double,
-    playerLon: Double,
-    zoom: Float,
-    visibleFogCells: List<VisitedCellEntity>,
-    tileReader: MBTilesReader?,
-    fallbackGridSpacingPx: Float,
-    fallbackGridStrokePx: Float,
-    rotationZProvider: () -> Float,
-) {
-    var tileVersion by remember(tileReader) { mutableIntStateOf(0) }
-    var canvasSizePx by remember { mutableStateOf(IntSize.Zero) }
-
-    // B5: Drive bounded viewport tile prefetching from LaunchedEffect (never inside DrawScope!)
-    LaunchedEffect(tileReader, viewLat, viewLon, zoom, canvasSizePx) {
-        val reader = tileReader ?: return@LaunchedEffect
-        if (canvasSizePx.width <= 0 || canvasSizePx.height <= 0) return@LaunchedEffect
-        val keys = computeVisibleTileKeys(
-            reader = reader,
-            viewLat = viewLat,
-            viewLon = viewLon,
-            zoom = zoom.toDouble(),
-            widthPx = canvasSizePx.width.toDouble(),
-            heightPx = canvasSizePx.height.toDouble(),
-        )
-        reader.prefetchViewport(keys) { tileVersion += 1 }
-    }
-
-    // Cache a single centered radial gradient shader keyed by integer radius to avoid per-cell GC churn
-    val brushCache = remember { BrushCache() }
-
-    Canvas(
-        modifier = Modifier
-            .fillMaxSize()
-            .onSizeChanged { canvasSizePx = it }
-            .graphicsLayer {
-                compositingStrategy = CompositingStrategy.Offscreen
-                rotationZ = rotationZProvider()
-            },
-    ) {
-        // Subscribe this Draw pass to async tile decode completions
-        @Suppress("UNUSED_VARIABLE")
-        val triggerRedraw = tileVersion
-
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val zoomD = zoom.toDouble()
-        val viewWorld = MercatorMath.latLonToWorldPixel(viewLat, viewLon, zoomD)
-        val playerWorld = MercatorMath.latLonToWorldPixel(playerLat, playerLon, zoomD)
-        val mpp = MercatorMath.metersPerPixel(viewLat, zoomD)
-        val revealRadiusPx = (FogConfig.REVEAL_RADIUS_METERS / mpp)
-            .toFloat()
-            .coerceIn(2f, size.minDimension * 1.5f)
-
-        val radiusKey = revealRadiusPx.roundToInt().coerceAtLeast(2)
-        val revealBrush = if (brushCache.radiusPx == radiusKey && brushCache.brush != null) {
-            brushCache.brush!!
-        } else {
-            Brush.radialGradient(
-                colorStops = arrayOf(
-                    0.0f to Color.White,
-                    0.68f to Color.White,
-                    1.0f to Color.Transparent,
-                ),
-                center = Offset.Zero,
-                radius = revealRadiusPx,
-            ).also {
-                brushCache.radiusPx = radiusKey
-                brushCache.brush = it
-            }
-        }
-
-        // Step A: Build feathered fog-clearing alpha mask (current player position + visited cells)
-        val playerMaskPos = Offset(
-            center.x + (playerWorld.x - viewWorld.x).toFloat(),
-            center.y + (playerWorld.y - viewWorld.y).toFloat(),
-        )
-        drawRevealCircle(playerMaskPos, revealRadiusPx, revealBrush)
-        for (cell in visibleFogCells) {
-            val world = MercatorMath.fogCellToWorldPixel(cell.gx, cell.gy, zoomD)
-            val sx = center.x + (world.x - viewWorld.x).toFloat()
-            val sy = center.y + (world.y - viewWorld.y).toFloat()
-            if (sx >= -revealRadiusPx && sx <= size.width + revealRadiusPx &&
-                sy >= -revealRadiusPx && sy <= size.height + revealRadiusPx
-            ) {
-                drawRevealCircle(Offset(sx, sy), revealRadiusPx, revealBrush)
-            }
-        }
-
-        // Step B: Fill revealed area with dark land base using SrcIn (preserves soft fog alpha)
-        drawRect(color = FallbackLand, blendMode = BlendMode.SrcIn)
-
-        // Step C: Pure read-only composite of cached offline .mbtiles (zero DrawScope side effects!)
-        val tileResult = if (tileReader != null) {
-            drawCachedOfflineTiles(
-                reader = tileReader,
-                zoom = zoomD,
-                playerWorld = viewWorld,
-                center = center,
-            )
-        } else {
-            TileDrawResult(drawn = 0, pending = 0)
-        }
-        if (tileResult.drawn == 0 && tileResult.pending == 0) {
-            drawFallbackGrid(
-                playerWorld = viewWorld,
-                center = center,
-                spacing = fallbackGridSpacingPx,
-                strokeWidth = fallbackGridStrokePx,
-            )
-        }
-    }
-}
-
-private fun computeVisibleTileKeys(
-    reader: MBTilesReader,
-    viewLat: Double,
-    viewLon: Double,
-    zoom: Double,
-    widthPx: Double,
-    heightPx: Double,
-): Set<MBTilesReader.TileKey> {
-    val tileZoom = floor(zoom).toInt().coerceIn(reader.metadata.minZoom, reader.metadata.maxZoom)
-    val scaleFactor = 2.0.pow(zoom - tileZoom)
-    val scaledTilePx = MercatorMath.TILE_SIZE * scaleFactor
-    val maxTileIndex = (1 shl tileZoom) - 1
-    val viewWorld = MercatorMath.latLonToWorldPixel(viewLat, viewLon, zoom)
-
-    val halfDiag = hypot(widthPx, heightPx) / 2.0
-    val minTileX = floor((viewWorld.x - halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
-    val maxTileX = ceil((viewWorld.x + halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
-    val minTileY = floor((viewWorld.y - halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
-    val maxTileY = ceil((viewWorld.y + halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
-
-    val keys = LinkedHashSet<MBTilesReader.TileKey>()
-    for (tx in minTileX..maxTileX) {
-        for (ty in minTileY..maxTileY) {
-            if (!reader.isKnownMissing(tileZoom, tx, ty)) {
-                keys.add(MBTilesReader.TileKey(tileZoom, tx, ty))
-            } else if (tileZoom > reader.metadata.minZoom) {
-                val parentZ = tileZoom - 1
-                val parentX = tx shr 1
-                val parentY = ty shr 1
-                if (!reader.isKnownMissing(parentZ, parentX, parentY)) {
-                    keys.add(MBTilesReader.TileKey(parentZ, parentX, parentY))
-                }
-            }
-        }
-    }
-    return keys
-}
-
-private data class TileDrawResult(val drawn: Int, val pending: Int)
-
-private fun DrawScope.drawRevealCircle(center: Offset, radiusPx: Float, brush: Brush) {
-    translate(left = center.x, top = center.y) {
-        drawCircle(
-            brush = brush,
-            radius = radiusPx,
-            center = Offset.Zero,
-            blendMode = BlendMode.SrcOver,
-        )
-    }
-}
-
-private fun DrawScope.drawCachedOfflineTiles(
-    reader: MBTilesReader,
-    zoom: Double,
-    playerWorld: MercatorMath.WorldPixel,
-    center: Offset,
-): TileDrawResult {
-    val tileZoom = floor(zoom).toInt().coerceIn(reader.metadata.minZoom, reader.metadata.maxZoom)
-    val scaleFactor = 2.0.pow(zoom - tileZoom)
-    val scaledTilePx = MercatorMath.TILE_SIZE * scaleFactor
-    val maxTileIndex = (1 shl tileZoom) - 1
-
-    val halfDiag = hypot(size.width.toDouble(), size.height.toDouble()) / 2.0
-    val minTileX = floor((playerWorld.x - halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
-    val maxTileX = ceil((playerWorld.x + halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
-    val minTileY = floor((playerWorld.y - halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
-    val maxTileY = ceil((playerWorld.y + halfDiag) / scaledTilePx).toInt().coerceIn(0, maxTileIndex)
-
-    val drawSize = ceil(scaledTilePx).toInt() + 1
-    var drawnCount = 0
-    var pendingCount = 0
-
-    for (tx in minTileX..maxTileX) {
-        for (ty in minTileY..maxTileY) {
-            val left = (center.x + tx * scaledTilePx - playerWorld.x).roundToInt()
-            val top = (center.y + ty * scaledTilePx - playerWorld.y).roundToInt()
-
-            val cached = reader.getCachedTile(tileZoom, tx, ty)
-            if (cached != null) {
-                drawImage(
-                    image = cached,
-                    dstOffset = IntOffset(left, top),
-                    dstSize = IntSize(drawSize, drawSize),
-                    blendMode = BlendMode.SrcAtop,
-                    filterQuality = FilterQuality.Low,
-                )
-                drawnCount++
-                continue
-            }
-
-            if (!reader.isKnownMissing(tileZoom, tx, ty)) {
-                pendingCount++
-            }
-
-            // While target tile decodes (or if missing at this zoom), paint cached parent quadrant
-            if (tileZoom > reader.metadata.minZoom) {
-                val parentZ = tileZoom - 1
-                val parentX = tx shr 1
-                val parentY = ty shr 1
-                val parentImg = reader.getCachedTile(parentZ, parentX, parentY)
-                if (parentImg != null) {
-                    val halfW = parentImg.width / 2
-                    val halfH = parentImg.height / 2
-                    val srcX = (tx and 1) * halfW
-                    val srcY = (ty and 1) * halfH
-                    drawImage(
-                        image = parentImg,
-                        srcOffset = IntOffset(srcX, srcY),
-                        srcSize = IntSize(halfW, halfH),
-                        dstOffset = IntOffset(left, top),
-                        dstSize = IntSize(drawSize, drawSize),
-                        blendMode = BlendMode.SrcAtop,
-                        filterQuality = FilterQuality.Low,
-                    )
-                    drawnCount++
-                }
-            }
-        }
-    }
-    return TileDrawResult(drawn = drawnCount, pending = pendingCount)
-}
-
-private fun DrawScope.drawFallbackGrid(
-    playerWorld: MercatorMath.WorldPixel,
-    center: Offset,
-    spacing: Float,
-    strokeWidth: Float,
-) {
-    val offsetX = (-(playerWorld.x % spacing)).toFloat()
-    val offsetY = (-(playerWorld.y % spacing)).toFloat()
-    val halfDiag = hypot(size.width, size.height) / 2f
-
-    var x = center.x + offsetX - halfDiag
-    while (x <= center.x + halfDiag) {
-        drawLine(
-            color = FallbackGrid,
-            start = Offset(x, center.y - halfDiag),
-            end = Offset(x, center.y + halfDiag),
-            strokeWidth = strokeWidth,
-            blendMode = BlendMode.SrcAtop,
-        )
-        x += spacing
-    }
-    var y = center.y + offsetY - halfDiag
-    while (y <= center.y + halfDiag) {
-        drawLine(
-            color = FallbackGrid,
-            start = Offset(center.x - halfDiag, y),
-            end = Offset(center.x + halfDiag, y),
-            strokeWidth = strokeWidth,
-            blendMode = BlendMode.SrcAtop,
-        )
-        y += spacing
-    }
-}
-
-private fun DrawScope.drawUndiscoveredQuestionMark(
-    pos: Offset,
-    paint: Paint,
-    hud: HudDrawResources,
-) {
-    drawCircle(color = Color(0xCC000000), radius = hud.undiscoveredRadiusPx, center = pos)
-    drawCircle(
-        color = WitcherGold.copy(alpha = 0.65f),
-        radius = hud.undiscoveredRadiusPx,
-        center = pos,
-        style = Stroke(width = hud.undiscoveredStrokePx),
-    )
-    drawIntoCanvas { canvas ->
-        canvas.nativeCanvas.drawText("?", pos.x, pos.y + hud.undiscoveredBaselineShiftPx, paint)
-    }
-}
-
-private fun DrawScope.drawInterestedQuestionMark(
-    pos: Offset,
-    paint: Paint,
-    hud: HudDrawResources,
-) {
-    drawCircle(color = GuidanceCyan.copy(alpha = 0.28f), radius = hud.interestedGlowRadiusPx, center = pos)
-    drawCircle(color = Color(0xE60A0D10), radius = hud.interestedRadiusPx, center = pos)
-    drawCircle(
-        color = GuidanceCyan,
-        radius = hud.interestedRadiusPx,
-        center = pos,
-        style = Stroke(width = hud.interestedStrokePx),
-    )
-    drawIntoCanvas { canvas ->
-        canvas.nativeCanvas.drawText("?", pos.x, pos.y + hud.interestedBaselineShiftPx, paint)
-    }
-}
-
-private fun DrawScope.drawDiscoveredCategoryBadge(
-    pos: Offset,
-    category: String,
-    label: String?,
-    glyphPaint: Paint,
-    labelPaint: Paint,
-    hud: HudDrawResources,
-) {
-    val r = hud.discoveredBadgeRadiusPx
-    drawCircle(color = Color(0xD90A0D10), radius = r, center = pos)
-    drawCircle(
-        color = DiscoveredTeal,
-        radius = r,
-        center = pos,
-        style = Stroke(width = hud.discoveredStrokePx),
-    )
-    val glyph = ExplorationStatsCalculator.categoryGlyph(category)
-    drawIntoCanvas { canvas ->
-        canvas.nativeCanvas.drawText(glyph, pos.x, pos.y + hud.discoveredGlyphBaselineShiftPx, glyphPaint)
-        if (!label.isNullOrBlank()) {
-            val shortLabel = if (label.length > 16) label.take(15) + "…" else label
-            canvas.nativeCanvas.drawText(
-                shortLabel,
-                pos.x,
-                pos.y + hud.discoveredLabelOffsetPx,
-                labelPaint,
-            )
-        }
-    }
-}
-
-private fun DrawScope.drawRimChevron(
-    center: Offset,
-    rimRadius: Float,
-    angleRad: Float,
-    highlighted: Boolean,
-    hud: HudDrawResources,
-) {
-    val tip = Offset(
-        center.x + cos(angleRad) * (rimRadius + hud.rimChevronTipOutPx),
-        center.y + sin(angleRad) * (rimRadius + hud.rimChevronTipOutPx),
-    )
-    val left = Offset(
-        center.x + cos(angleRad - 0.065f) * (rimRadius - hud.rimChevronBaseInPx),
-        center.y + sin(angleRad - 0.065f) * (rimRadius - hud.rimChevronBaseInPx),
-    )
-    val right = Offset(
-        center.x + cos(angleRad + 0.065f) * (rimRadius - hud.rimChevronBaseInPx),
-        center.y + sin(angleRad + 0.065f) * (rimRadius - hud.rimChevronBaseInPx),
-    )
-    val chevron = hud.chevronPath
-    chevron.reset()
-    chevron.moveTo(tip.x, tip.y)
-    chevron.lineTo(left.x, left.y)
-    chevron.lineTo(right.x, right.y)
-    chevron.close()
-    drawPath(chevron, color = if (highlighted) GuidanceCyan else WitcherGold)
-}
-
-private fun DrawScope.drawPlayerArrow(center: Offset, hud: HudDrawResources) {
-    val cone = hud.conePath
-    cone.reset()
-    cone.moveTo(center.x, center.y)
-    cone.lineTo(center.x - hud.coneHalfWidthPx, center.y - hud.coneLengthPx)
-    cone.lineTo(center.x + hud.coneHalfWidthPx, center.y - hud.coneLengthPx)
-    cone.close()
-    drawPath(cone, color = PlayerCone)
-
-    val arrow = hud.arrowPath
-    arrow.reset()
-    arrow.moveTo(center.x, center.y - hud.arrowTipPx)
-    arrow.lineTo(center.x + hud.arrowHalfWidthPx, center.y + hud.arrowBasePx)
-    arrow.lineTo(center.x, center.y + hud.arrowNotchPx)
-    arrow.lineTo(center.x - hud.arrowHalfWidthPx, center.y + hud.arrowBasePx)
-    arrow.close()
-    drawPath(arrow, color = Color.Black, style = Stroke(width = hud.arrowStrokePx))
-    drawPath(arrow, color = WitcherGold)
 }

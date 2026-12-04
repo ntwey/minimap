@@ -292,7 +292,7 @@ class LocationTrackingService : Service() {
             }
             watchdogJob = serviceScope.launch(Dispatchers.Main) {
                 while (isActive) {
-                    delay(WATCHDOG_INTERVAL_MS)
+                    delay(TrackingModePolicy.WATCHDOG_INTERVAL_MS)
                     checkStillness()
                 }
             }
@@ -321,32 +321,24 @@ class LocationTrackingService : Service() {
     /** Pick LIVE / BACKGROUND / PAUSED_STILL and (re)configure fused location accordingly. */
     private fun applyMode(forceRequest: Boolean = false) {
         if (!running) return
-        val visible = TrackingStateBus.uiVisible.value
-        val target = when {
-            visible -> TrackingMode.LIVE
-            currentMode == TrackingMode.PAUSED_STILL && !forceRequest -> TrackingMode.PAUSED_STILL
-            else -> TrackingMode.BACKGROUND
-        }
+        val target = TrackingModePolicy.resolveTargetMode(
+            uiVisible = TrackingStateBus.uiVisible.value,
+            currentMode = currentMode,
+            forceResume = forceRequest,
+        )
         if (target == currentMode && !forceRequest) return
 
         if (currentMode == TrackingMode.PAUSED_STILL && target != TrackingMode.PAUSED_STILL) {
             significantMotionSensor?.let { sensorManager?.cancelTriggerSensor(motionTrigger, it) }
         }
 
-        when (target) {
-            TrackingMode.LIVE -> requestUpdates(
-                intervalMs = LIVE_INTERVAL_MS,
-                minIntervalMs = LIVE_MIN_INTERVAL_MS,
-                maxDelayMs = 0L,
-                minDistanceM = LIVE_MIN_DISTANCE_M,
+        TrackingModePolicy.requestSpecFor(target)?.let { spec ->
+            requestUpdates(
+                intervalMs = spec.intervalMs,
+                minIntervalMs = spec.minIntervalMs,
+                maxDelayMs = spec.maxDelayMs,
+                minDistanceM = spec.minDistanceM,
             )
-            TrackingMode.BACKGROUND -> requestUpdates(
-                intervalMs = BACKGROUND_INTERVAL_MS,
-                minIntervalMs = BACKGROUND_MIN_INTERVAL_MS,
-                maxDelayMs = BACKGROUND_MAX_UPDATE_DELAY_MS,
-                minDistanceM = BACKGROUND_MIN_DISTANCE_M,
-            )
-            else -> Unit
         }
         setMode(target)
     }
@@ -380,7 +372,7 @@ class LocationTrackingService : Service() {
         val aLat = anchorLat
         val aLon = anchorLon
         if (aLat == null || aLon == null ||
-            MercatorMath.haversineMeters(aLat, aLon, fix.lat, fix.lon) > STILL_RADIUS_M
+            MercatorMath.haversineMeters(aLat, aLon, fix.lat, fix.lon) > TrackingModePolicy.STILL_RADIUS_M
         ) {
             anchorLat = fix.lat
             anchorLon = fix.lon
@@ -389,30 +381,34 @@ class LocationTrackingService : Service() {
     }
 
     /**
-     * Battery protection while backgrounded:
-     * 1. After [STILL_TIMEOUT_MS] without leaving a [STILL_RADIUS_M] circle, turn GPS off and
-     *    arm the low-power significant-motion trigger to wake up when walking resumes.
-     * 2. After [AUTO_STOP_TIMEOUT_MS] with no movement at all, stop tracking automatically.
+     * Battery protection while backgrounded, driven by [TrackingModePolicy.evaluateStillness]:
+     * 1. After 3 min without leaving a 25 m circle, pause GPS and arm significant-motion trigger.
+     * 2. After 20 min with no movement at all, stop tracking automatically.
      */
     private fun checkStillness() {
-        if (TrackingStateBus.uiVisible.value) return
         val stillFor = SystemClock.elapsedRealtime() - lastMovementElapsedMs
-
-        if (stillFor >= AUTO_STOP_TIMEOUT_MS) {
-            Log.d(TAG, "Stationary for ${stillFor / 1000}s, stopping background tracking")
-            shutdown()
-            return
+        val action = TrackingModePolicy.evaluateStillness(
+            uiVisible = TrackingStateBus.uiVisible.value,
+            currentMode = currentMode,
+            stillDurationMs = stillFor,
+            hasSignificantMotionSensor = significantMotionSensor != null,
+        )
+        when (action) {
+            StillnessAction.NONE -> Unit
+            StillnessAction.AUTO_STOP -> {
+                Log.d(TAG, "Stationary for ${stillFor / 1000}s, stopping background tracking")
+                shutdown()
+            }
+            StillnessAction.PAUSE_GPS_ARM_MOTION -> {
+                val sensor = significantMotionSensor ?: return
+                val armed = sensorManager?.requestTriggerSensor(motionTrigger, sensor) == true
+                if (!armed) return
+                Log.d(TAG, "Standing still for ${stillFor / 1000}s, pausing GPS until motion")
+                fusedClient.removeLocationUpdates(locationCallback)
+                serviceScope.launch { fogEngine.resetTrack() }
+                setMode(TrackingMode.PAUSED_STILL)
+            }
         }
-
-        if (currentMode != TrackingMode.BACKGROUND || stillFor < STILL_TIMEOUT_MS) return
-        val sensor = significantMotionSensor ?: return // no wake-up sensor -> stay in low-rate mode
-
-        val armed = sensorManager?.requestTriggerSensor(motionTrigger, sensor) == true
-        if (!armed) return
-        Log.d(TAG, "Standing still for ${stillFor / 1000}s, pausing GPS until motion")
-        fusedClient.removeLocationUpdates(locationCallback)
-        serviceScope.launch { fogEngine.resetTrack() }
-        setMode(TrackingMode.PAUSED_STILL)
     }
 
     private fun setMode(mode: TrackingMode) {
@@ -542,25 +538,6 @@ class LocationTrackingService : Service() {
         private const val TAG = "LocationTracking"
         private const val CHANNEL_ID = "minimap_tracking"
         private const val NOTIFICATION_ID = 1001
-
-        // LIVE: minimap on screen
-        private const val LIVE_INTERVAL_MS = 4_000L
-        private const val LIVE_MIN_INTERVAL_MS = 2_000L
-        private const val LIVE_MIN_DISTANCE_M = 5f
-
-        // BACKGROUND: wrist down / ambient / app closed while walking (batched every 45–60 s)
-        private const val BACKGROUND_INTERVAL_MS = 45_000L
-        private const val BACKGROUND_MIN_INTERVAL_MS = 30_000L
-        private const val BACKGROUND_MAX_UPDATE_DELAY_MS = 60_000L
-        private const val BACKGROUND_MIN_DISTANCE_M = 15f
-
-        // PAUSED_STILL: stay within 25 m for 3 minutes -> GPS off until significant motion
-        // AUTO_STOP: no movement for 20 minutes while backgrounded -> stop service automatically
-        private const val STILL_RADIUS_M = 25.0
-        private const val STILL_TIMEOUT_MS = 3L * 60L * 1000L
-        private const val AUTO_STOP_TIMEOUT_MS = 20L * 60L * 1000L
-        private const val WATCHDOG_INTERVAL_MS = 30_000L
-
         private const val MAX_ACCEPTED_ACCURACY_M = 65f
 
         const val ACTION_START = "com.ntwey.minimap.action.START"
