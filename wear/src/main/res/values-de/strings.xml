@@ -96,6 +96,8 @@
     <string name="codex_daily_title">Tägliches \?-Rätsel</string>
     <string name="codex_daily_completed">Heute abgeschlossen!</string>
     <string name="codex_daily_pin">Zum Tages-\? führen</string>
+    <string name="settings_workout_sync">Geh-Workout (Health)</string>
+    <string name="codex_workout_title">Aktives Geh-Workout</string>
 
     <!-- Wear OS Tile & Complication -->
     <string name="complication_label">Minimap-Fortschritt</string>

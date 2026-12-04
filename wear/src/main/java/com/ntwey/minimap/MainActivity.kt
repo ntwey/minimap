@@ -91,6 +91,59 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private var pendingWorkoutSettings: com.ntwey.minimap.data.AppSettings? = null
+
+    private val workoutPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val pending = pendingWorkoutSettings ?: return@registerForActivityResult
+        pendingWorkoutSettings = null
+        val activityGranted = results[Manifest.permission.ACTIVITY_RECOGNITION] == true ||
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.ACTIVITY_RECOGNITION,
+            ) == PackageManager.PERMISSION_GRANTED
+        val bodySensorsGranted = results[Manifest.permission.BODY_SENSORS] == true ||
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.BODY_SENSORS,
+            ) == PackageManager.PERMISSION_GRANTED
+        val effective = pending.copy(workoutSyncEnabled = activityGranted || bodySensorsGranted)
+        viewModel.updateSettings(effective)
+        LocationTrackingService.syncWorkoutPreference(this)
+    }
+
+    private fun handleUpdateSettings(next: com.ntwey.minimap.data.AppSettings) {
+        val previous = viewModel.uiState.value.settings
+        if (next.workoutSyncEnabled && !previous.workoutSyncEnabled) {
+            val missing = buildList {
+                if (ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.ACTIVITY_RECOGNITION,
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.ACTIVITY_RECOGNITION)
+                }
+                if (ContextCompat.checkSelfPermission(
+                        this@MainActivity,
+                        Manifest.permission.BODY_SENSORS,
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    add(Manifest.permission.BODY_SENSORS)
+                }
+            }
+            if (missing.isNotEmpty()) {
+                pendingWorkoutSettings = next
+                workoutPermissionLauncher.launch(missing.toTypedArray())
+                return
+            }
+        }
+        viewModel.updateSettings(next)
+        if (next.workoutSyncEnabled != previous.workoutSyncEnabled) {
+            LocationTrackingService.syncWorkoutPreference(this)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -148,7 +201,7 @@ class MainActivity : ComponentActivity() {
                     onTogglePinNearest = viewModel::togglePinNearestPoi,
                     onToggleHeadingUp = viewModel::toggleHeadingUp,
                     onToggleSimWalk = viewModel::toggleSimWalk,
-                    onUpdateSettings = viewModel::updateSettings,
+                    onUpdateSettings = ::handleUpdateSettings,
                     onSelectCity = viewModel::selectCityPack,
                     onOverlayOpenChanged = { isOverlayOpen = it },
                 )

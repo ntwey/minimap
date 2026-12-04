@@ -8,11 +8,12 @@ data class AppSettings(
     val hapticsEnabled: Boolean = true,
     val sonarEnabled: Boolean = true,
     val useImperialUnits: Boolean = false,
+    val workoutSyncEnabled: Boolean = false,
     val selectedCitySlug: String? = null,
 )
 
 /**
- * Persists user-facing preferences for the Wear OS Settings screen (F8).
+ * Persists user-facing preferences for the Wear OS Settings screen (F8, F10).
  */
 interface SettingsStore {
     fun load(): AppSettings
@@ -26,6 +27,7 @@ class SharedPrefsSettingsStore(context: Context) : SettingsStore {
         hapticsEnabled = prefs.getBoolean(KEY_HAPTICS, true),
         sonarEnabled = prefs.getBoolean(KEY_SONAR, true),
         useImperialUnits = prefs.getBoolean(KEY_IMPERIAL, false),
+        workoutSyncEnabled = prefs.getBoolean(KEY_WORKOUT_SYNC, false),
         selectedCitySlug = prefs.getString(KEY_CITY_SLUG, null)?.takeIf { it.isNotBlank() },
     )
 
@@ -34,6 +36,7 @@ class SharedPrefsSettingsStore(context: Context) : SettingsStore {
             .putBoolean(KEY_HAPTICS, settings.hapticsEnabled)
             .putBoolean(KEY_SONAR, settings.sonarEnabled)
             .putBoolean(KEY_IMPERIAL, settings.useImperialUnits)
+            .putBoolean(KEY_WORKOUT_SYNC, settings.workoutSyncEnabled)
             .putString(KEY_CITY_SLUG, settings.selectedCitySlug.orEmpty())
             .apply()
     }
@@ -43,6 +46,7 @@ class SharedPrefsSettingsStore(context: Context) : SettingsStore {
         private const val KEY_HAPTICS = "haptics_enabled"
         private const val KEY_SONAR = "sonar_enabled"
         private const val KEY_IMPERIAL = "use_imperial_units"
+        private const val KEY_WORKOUT_SYNC = "workout_sync_enabled"
         private const val KEY_CITY_SLUG = "selected_city_slug"
     }
 }

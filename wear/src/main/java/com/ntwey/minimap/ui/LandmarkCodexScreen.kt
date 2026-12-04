@@ -148,6 +148,15 @@ fun LandmarkCodexScreen(
                 )
             }
 
+            if (state.workoutMetrics.isActive) {
+                item(key = "workout_card") {
+                    WalkWorkoutCard(
+                        metrics = state.workoutMetrics,
+                        useImperialUnits = useImperial,
+                    )
+                }
+            }
+
             state.dailyMystery?.let { daily ->
                 item(key = "daily_mystery") {
                     DailyMysteryCard(
@@ -636,6 +645,39 @@ private fun LandmarkDetailView(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun WalkWorkoutCard(
+    metrics: com.ntwey.minimap.health.WalkWorkoutMetrics,
+    useImperialUnits: Boolean,
+) {
+    val summary = remember(metrics, useImperialUnits) {
+        com.ntwey.minimap.health.WorkoutMetricsFormatter.formatSummaryLine(metrics, useImperialUnits)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(CodexCardBg)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = stringResource(R.string.codex_workout_title),
+            color = CodexTeal,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(
+            text = summary,
+            color = Color.White,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

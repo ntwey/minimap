@@ -134,6 +134,15 @@ fun SettingsScreen(
                 )
             }
 
+            item(key = "toggle_workout_sync") {
+                SettingToggleChip(
+                    title = stringResource(R.string.settings_workout_sync),
+                    value = stringResource(if (settings.workoutSyncEnabled) R.string.settings_on else R.string.settings_off),
+                    highlighted = settings.workoutSyncEnabled,
+                    onClick = { onUpdateSettings(settings.copy(workoutSyncEnabled = !settings.workoutSyncEnabled)) },
+                )
+            }
+
             if (availableCities.isNotEmpty()) {
                 item(key = "city_header") {
                     Text(

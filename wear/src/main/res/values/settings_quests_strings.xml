@@ -18,4 +18,6 @@
     <string name="codex_daily_title">Daily Mystery \?</string>
     <string name="codex_daily_completed">Completed today!</string>
     <string name="codex_daily_pin">Guide to Daily \?</string>
+    <string name="settings_workout_sync">Walk Workout (Health)</string>
+    <string name="codex_workout_title">Active Walk Workout</string>
 </resources>

@@ -34,9 +34,12 @@ import com.google.android.gms.location.Priority
 import com.ntwey.minimap.BuildConfig
 import com.ntwey.minimap.MainActivity
 import com.ntwey.minimap.R
+import com.ntwey.minimap.data.SharedPrefsSettingsStore
 import com.ntwey.minimap.data.db.AppDatabase
 import com.ntwey.minimap.data.db.PoiEntity
 import com.ntwey.minimap.data.tiles.MercatorMath
+import com.ntwey.minimap.health.WalkExerciseController
+import com.ntwey.minimap.health.WalkWorkoutMetrics
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -101,6 +104,9 @@ object TrackingStateBus {
     private val _cityPackSynced = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
     val cityPackSynced: SharedFlow<Unit> = _cityPackSynced.asSharedFlow()
 
+    private val _workoutMetrics = MutableStateFlow(WalkWorkoutMetrics())
+    val workoutMetrics: StateFlow<WalkWorkoutMetrics> = _workoutMetrics.asStateFlow()
+
     internal fun emitFix(fix: GeoFix) {
         _latestFix.value = fix
     }
@@ -126,6 +132,10 @@ object TrackingStateBus {
     fun emitCityPackSynced() {
         _cityPackSynced.tryEmit(Unit)
     }
+
+    internal fun emitWorkoutMetrics(metrics: WalkWorkoutMetrics) {
+        _workoutMetrics.value = metrics
+    }
 }
 
 /**
@@ -143,6 +153,7 @@ class LocationTrackingService : Service() {
     private lateinit var fusedClient: FusedLocationProviderClient
     private lateinit var fogEngine: FogDiscoveryEngine
     private lateinit var fixBatchQueue: SequentialFixBatchQueue
+    private lateinit var walkExerciseController: WalkExerciseController
 
     private var sensorManager: SensorManager? = null
     private var significantMotionSensor: Sensor? = null
@@ -151,6 +162,7 @@ class LocationTrackingService : Service() {
     private var currentMode = TrackingMode.OFF
     private var observerJob: Job? = null
     private var watchdogJob: Job? = null
+    private var workoutJob: Job? = null
 
     // Stillness detection (all accessed on the main thread)
     private var anchorLat: Double? = null
@@ -206,6 +218,7 @@ class LocationTrackingService : Service() {
     override fun onCreate() {
         super.onCreate()
         fusedClient = LocationServices.getFusedLocationProviderClient(this)
+        walkExerciseController = WalkExerciseController(this)
         val dao = AppDatabase.getInstance(this).minimapDao()
         fogEngine = FogDiscoveryEngine(RoomFogStore(dao))
         fixBatchQueue = SequentialFixBatchQueue(serviceScope) { fix ->
@@ -228,6 +241,15 @@ class LocationTrackingService : Service() {
         if (intent?.action == ACTION_STOP) {
             TrackingPreferences.setEnabledByUser(this, false)
             shutdown()
+            return START_NOT_STICKY
+        }
+
+        if (intent?.action == ACTION_SYNC_WORKOUT) {
+            if (running) {
+                syncWorkoutState()
+            } else {
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
 
@@ -278,8 +300,22 @@ class LocationTrackingService : Service() {
             applyMode()
         }
 
+        syncWorkoutState()
+
         // Don't let Android silently restart GPS in the background after process death
         return START_NOT_STICKY
+    }
+
+    private fun syncWorkoutState() {
+        val enabled = SharedPrefsSettingsStore(this).load().workoutSyncEnabled
+        workoutJob?.cancel()
+        workoutJob = serviceScope.launch {
+            if (enabled && running) {
+                walkExerciseController.startIfSupported()
+            } else {
+                walkExerciseController.stop()
+            }
+        }
     }
 
     /** Pick LIVE / BACKGROUND / PAUSED_STILL and (re)configure fused location accordingly. */
@@ -483,6 +519,13 @@ class LocationTrackingService : Service() {
 
     override fun onDestroy() {
         running = false
+        workoutJob?.cancel()
+        if (::walkExerciseController.isInitialized) {
+            val controller = walkExerciseController
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                controller.stop()
+            }
+        }
         if (::fixBatchQueue.isInitialized) {
             fixBatchQueue.close()
         }
@@ -522,6 +565,7 @@ class LocationTrackingService : Service() {
 
         const val ACTION_START = "com.ntwey.minimap.action.START"
         const val ACTION_STOP = "com.ntwey.minimap.action.STOP"
+        const val ACTION_SYNC_WORKOUT = "com.ntwey.minimap.action.SYNC_WORKOUT"
 
         fun start(context: Context) {
             if (ActivityCompat.checkSelfPermission(
@@ -535,6 +579,14 @@ class LocationTrackingService : Service() {
                 action = ACTION_START
             }
             context.startForegroundService(intent)
+        }
+
+        fun syncWorkoutPreference(context: Context) {
+            if (!TrackingStateBus.isTracking.value) return
+            val intent = Intent(context, LocationTrackingService::class.java).apply {
+                action = ACTION_SYNC_WORKOUT
+            }
+            context.startService(intent)
         }
 
         fun stop(context: Context) {

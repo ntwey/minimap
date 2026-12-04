@@ -96,6 +96,8 @@
     <string name="codex_daily_title">Mystère \? du jour</string>
     <string name="codex_daily_completed">Terminé aujourd\'hui !</string>
     <string name="codex_daily_pin">Guider vers le \? du jour</string>
+    <string name="settings_workout_sync">Marche (Santé)</string>
+    <string name="codex_workout_title">Marche en cours</string>
 
     <!-- Wear OS Tile & Complication -->
     <string name="complication_label">Progrès Minimap</string>

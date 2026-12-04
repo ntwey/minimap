@@ -74,6 +74,7 @@ data class MinimapUiState(
     val availableCities: List<String> = emptyList(),
     val quests: List<ExplorationQuest> = emptyList(),
     val dailyMystery: DailyMysteryQuest? = null,
+    val workoutMetrics: com.ntwey.minimap.health.WalkWorkoutMetrics = com.ntwey.minimap.health.WalkWorkoutMetrics(),
 ) {
     val discoveredCount: Int get() = pois.count { it.discovered }
     val totalPoiCount: Int get() = pois.size
@@ -366,6 +367,12 @@ internal class MinimapController(
         scope.launch {
             TrackingStateBus.cityPackSynced.collect {
                 reloadCityPackIfChanged()
+            }
+        }
+
+        scope.launch {
+            TrackingStateBus.workoutMetrics.collect { metrics ->
+                _uiState.update { it.copy(workoutMetrics = metrics) }
             }
         }
     }

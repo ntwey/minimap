@@ -84,6 +84,7 @@ dependencies {
     implementation(libs.androidx.wear.tiles)
     implementation(libs.androidx.wear.protolayout)
     implementation(libs.androidx.wear.protolayout.material)
+    implementation(libs.androidx.health.services.client)
 
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
