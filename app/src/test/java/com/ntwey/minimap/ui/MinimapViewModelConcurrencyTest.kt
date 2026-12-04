@@ -46,6 +46,28 @@ class MinimapViewModelConcurrencyTest {
             maxGy: Int,
         ): List<VisitedCellEntity> = cells.filter { it.gx in minGx..maxGx && it.gy in minGy..maxGy }
 
+        override suspend fun countVisitedCellsInBox(
+            minGx: Int,
+            maxGx: Int,
+            minGy: Int,
+            maxGy: Int,
+        ): Int = cells.count { it.gx in minGx..maxGx && it.gy in minGy..maxGy }
+
+        override suspend fun countVisitedMacroBlocksInBox(
+            minGx: Int,
+            maxGx: Int,
+            minGy: Int,
+            maxGy: Int,
+        ): Int {
+            val shift = ExplorationStatsCalculator.MACRO_BLOCK_SHIFT
+            return cells
+                .asSequence()
+                .filter { it.gx in minGx..maxGx && it.gy in minGy..maxGy }
+                .map { ((it.gx shr shift).toLong() shl 32) or ((it.gy shr shift).toLong() and 0xFFFF_FFFFL) }
+                .distinct()
+                .count()
+        }
+
         override suspend fun getAllVisitedCells(): List<VisitedCellEntity> = cells.toList()
 
         override fun observeVisitedCellCount(): Flow<Int> = cellsFlow.map { it.size }
@@ -254,6 +276,43 @@ class MinimapViewModelConcurrencyTest {
         assertNull(controller.uiState.value.interestedPoiId)
         assertNull(controller.uiState.value.activeRoute)
         assertEquals(0, controller.uiState.value.discoveredCount)
+
+        controller.close()
+        controllerScope.cancel()
+    }
+
+    @Test
+    fun guideToPoiRoutesBackToDiscoveredCodexLandmark() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val controllerScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val dao = FakeMinimapDao()
+        val discoveredPois = listOf(
+            samplePois[0].copy(discovered = true, discoveredAt = 1_700_000_000_000L),
+            samplePois[1],
+        )
+        val packSource = FakePackDataSource(dao = dao, poisToImport = discoveredPois)
+
+        val controller = MinimapController(
+            scope = controllerScope,
+            dao = dao,
+            packSource = packSource,
+            ioDispatcher = dispatcher,
+            defaultDispatcher = dispatcher,
+        )
+        advanceUntilIdle()
+
+        assertEquals(1, controller.uiState.value.explorationStats.discoveredCount)
+        assertEquals(2, controller.uiState.value.explorationStats.totalPoiCount)
+        assertEquals(0.5f, controller.uiState.value.explorationStats.landmarkCompletionFraction, 0.001f)
+
+        // Codex "Guide me back" pins an already-discovered landmark and computes a street route
+        controller.guideToPoi("zytglogge")
+        advanceUntilIdle()
+
+        assertEquals("zytglogge", controller.uiState.value.interestedPoiId)
+        assertTrue(controller.uiState.value.allowDiscoveredTarget)
+        assertNotNull(controller.uiState.value.activeRoute)
+        assertTrue(controller.uiState.value.activeRoute!!.isStreetRouted)
 
         controller.close()
         controllerScope.cancel()

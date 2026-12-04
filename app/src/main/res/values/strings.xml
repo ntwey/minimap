@@ -12,7 +12,7 @@
 
     <!-- Interactive HUD & Accessibility -->
     <string name="hud_progress_zoom">\? %1$d/%2$d · Z%3$.1f</string>
-    <string name="cd_progress_pill">%1$d of %2$d landmarks discovered, zoom %3$.1f. Long press to reset progress.</string>
+    <string name="cd_progress_pill">%1$d of %2$d landmarks discovered, zoom %3$.1f. Tap for Landmark Codex, long press to reset progress.</string>
     <string name="gps_mode_live">● GPS</string>
     <string name="gps_mode_eco">● ECO</string>
     <string name="gps_mode_idle">● IDLE</string>
@@ -55,4 +55,19 @@
     <string name="ambient_all_found">All found</string>
     <string name="ambient_no_landmarks">No landmarks</string>
     <string name="ambient_progress_count">%1$d / %2$d</string>
+
+    <!-- Landmark Codex & Exploration Stats (F1, F7) -->
+    <string name="codex_title">Landmark Codex</string>
+    <string name="codex_empty_hint">Walk within 35 m of any gold \? to record it in your Codex.</string>
+    <string name="codex_section_discovered">Discovered (%1$d)</string>
+    <string name="codex_section_categories">Categories</string>
+    <string name="codex_item_meta">%1$s · %2$s</string>
+    <string name="codex_detail_meta">%1$s · %2$s away</string>
+    <string name="codex_discovered_on">Found %1$s</string>
+    <string name="codex_stats_landmarks">%1$d / %2$d landmarks</string>
+    <string name="codex_stats_fog_pct">%1$.1f%% fog</string>
+    <string name="codex_stats_explored_km">%1$.1f km</string>
+    <string name="codex_guide_me_back">Guide me back</string>
+    <string name="codex_back">Back</string>
+    <string name="codex_back_to_map">Back to Map</string>
 </resources>

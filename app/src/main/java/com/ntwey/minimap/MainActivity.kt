@@ -47,6 +47,7 @@ class MainActivity : ComponentActivity() {
     private var hasApproximateOnly by mutableStateOf(false)
     private var permissionPermanentlyDenied by mutableStateOf(false)
     private var isActivityResumed = false
+    private var isOverlayOpen = false
     private var lastHapticZoomBucket: Int = -1
 
     private val ambientCallback = object : AmbientLifecycleObserver.AmbientLifecycleCallback {
@@ -142,9 +143,11 @@ class MainActivity : ComponentActivity() {
                     onToggleTracking = ::toggleTracking,
                     onResetProgress = viewModel::resetProgress,
                     onPoiTap = viewModel::toggleInterestedPoi,
+                    onGuideToPoi = viewModel::guideToPoi,
                     onTogglePinNearest = viewModel::togglePinNearestPoi,
                     onToggleHeadingUp = viewModel::toggleHeadingUp,
                     onToggleSimWalk = viewModel::toggleSimWalk,
+                    onOverlayOpenChanged = { isOverlayOpen = it },
                 )
             }
         }
@@ -152,10 +155,12 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Intercepts Pixel Watch 3 rotating crown events at the Activity level so crown zoom
-     * always works regardless of Compose focus changes (tapping buttons, dialogs, ambient resume).
+     * always works on the map, while yielding rotary events to Compose when the Landmark Codex
+     * or a modal overlay is open.
      */
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
         if (!isAmbient &&
+            !isOverlayOpen &&
             ev.action == MotionEvent.ACTION_SCROLL &&
             ev.isFromSource(InputDeviceCompat.SOURCE_ROTARY_ENCODER)
         ) {

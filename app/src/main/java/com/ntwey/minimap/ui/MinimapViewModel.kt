@@ -56,15 +56,19 @@ data class MinimapUiState(
     val visibleFogCells: List<VisitedCellEntity> = emptyList(),
     val pois: List<PoiEntity> = emptyList(),
     val interestedPoiId: String? = null,
+    val allowDiscoveredTarget: Boolean = false,
     val activeRoute: WalkRoute? = null,
     val nextStepBearingDegrees: Float? = null,
     val activeDiscovery: PoiEntity? = null,
+    val explorationStats: ExplorationStats = ExplorationStats(),
 ) {
     val discoveredCount: Int get() = pois.count { it.discovered }
     val totalPoiCount: Int get() = pois.size
 
     val interestedPoi: PoiEntity?
-        get() = interestedPoiId?.let { id -> pois.firstOrNull { it.id == id && !it.discovered } }
+        get() = interestedPoiId?.let { id ->
+            pois.firstOrNull { it.id == id && (allowDiscoveredTarget || !it.discovered) }
+        }
 
     val nearestUndiscovered: Pair<PoiEntity, Double>?
         get() = pois
@@ -162,6 +166,7 @@ internal class MinimapController(
     private var simWalkJob: Job? = null
     private var routeJob: Job? = null
     private var fogQueryJob: Job? = null
+    private var statsJob: Job? = null
     private var bannerDismissJob: Job? = null
 
     init {
@@ -284,6 +289,7 @@ internal class MinimapController(
         scope.launch {
             dao.observeVisitedCellCount().collect {
                 refreshVisibleFogCells()
+                refreshExplorationStats()
             }
         }
 
@@ -377,20 +383,22 @@ internal class MinimapController(
         }
 
         _uiState.update { state ->
-            val stillUndiscovered = state.interestedPoiId?.let { id ->
-                effectivePois.any { it.id == id && !it.discovered }
+            val stillValidTarget = state.interestedPoiId?.let { id ->
+                effectivePois.any { it.id == id && (state.allowDiscoveredTarget || !it.discovered) }
             } ?: false
-            if (!stillUndiscovered && state.interestedPoiId != null) {
+            if (!stillValidTarget && state.interestedPoiId != null) {
                 routeJob?.cancel()
                 clearRouteTrackingState()
             }
             state.copy(
                 pois = effectivePois,
-                interestedPoiId = if (stillUndiscovered) state.interestedPoiId else null,
-                activeRoute = if (stillUndiscovered) state.activeRoute else null,
-                nextStepBearingDegrees = if (stillUndiscovered) state.nextStepBearingDegrees else null,
+                interestedPoiId = if (stillValidTarget) state.interestedPoiId else null,
+                allowDiscoveredTarget = if (stillValidTarget) state.allowDiscoveredTarget else false,
+                activeRoute = if (stillValidTarget) state.activeRoute else null,
+                nextStepBearingDegrees = if (stillValidTarget) state.nextStepBearingDegrees else null,
             )
         }
+        refreshExplorationStats()
     }
 
     /** Wipe all saved fog-of-war cells and reset every '?' landmark back to undiscovered. */
@@ -400,6 +408,7 @@ internal class MinimapController(
         simFogStore = null
         routeJob?.cancel()
         fogQueryJob?.cancel()
+        statsJob?.cancel()
         bannerDismissJob?.cancel()
         clearRouteTrackingState()
         publishPoisWithSimOverlay(dbPois)
@@ -414,11 +423,13 @@ internal class MinimapController(
                     visibleFogCells = emptyList(),
                     activeDiscovery = null,
                     interestedPoiId = null,
+                    allowDiscoveredTarget = false,
                     activeRoute = null,
                     nextStepBearingDegrees = null,
                 )
             }
             refreshVisibleFogCells()
+            refreshExplorationStats()
         }
         onShortTickHaptic()
     }
@@ -455,6 +466,7 @@ internal class MinimapController(
             _uiState.update {
                 it.copy(
                     interestedPoiId = null,
+                    allowDiscoveredTarget = false,
                     activeRoute = null,
                     nextStepBearingDegrees = null,
                 )
@@ -463,9 +475,30 @@ internal class MinimapController(
             return
         }
 
-        _uiState.update { it.copy(interestedPoiId = target.id) }
+        _uiState.update {
+            it.copy(
+                interestedPoiId = target.id,
+                allowDiscoveredTarget = false,
+            )
+        }
         onShortTickHaptic()
-        recomputeActiveRoute()
+        recomputeActiveRoute(forceFull = true)
+    }
+
+    /**
+     * Pin any POI (including an already-discovered landmark from the Landmark Codex) for
+     * on-foot street route guidance ("Guide me back").
+     */
+    fun guideToPoi(poiId: String) {
+        val target = _uiState.value.pois.firstOrNull { it.id == poiId } ?: return
+        _uiState.update {
+            it.copy(
+                interestedPoiId = target.id,
+                allowDiscoveredTarget = target.discovered,
+            )
+        }
+        onShortTickHaptic()
+        recomputeActiveRoute(forceFull = true)
     }
 
     /**
@@ -479,6 +512,7 @@ internal class MinimapController(
             _uiState.update {
                 it.copy(
                     interestedPoiId = null,
+                    allowDiscoveredTarget = false,
                     activeRoute = null,
                     nextStepBearingDegrees = null,
                 )
@@ -488,9 +522,14 @@ internal class MinimapController(
         }
 
         val nearest = state.nearestUndiscovered?.first ?: return
-        _uiState.update { it.copy(interestedPoiId = nearest.id) }
+        _uiState.update {
+            it.copy(
+                interestedPoiId = nearest.id,
+                allowDiscoveredTarget = false,
+            )
+        }
         onShortTickHaptic()
-        recomputeActiveRoute()
+        recomputeActiveRoute(forceFull = true)
     }
 
     private fun clearRouteTrackingState() {
@@ -630,6 +669,9 @@ internal class MinimapController(
                     onDiscoveryHaptic()
                     step.newlyDiscoveredPois.forEach { showDiscoveryBanner(it) }
                 }
+                if (step.newCells.isNotEmpty()) {
+                    refreshExplorationStats()
+                }
                 refreshVisibleFogCells()
                 recomputeActiveRoute()
                 delay(700L)
@@ -731,6 +773,61 @@ internal class MinimapController(
         }
     }
 
+    private fun refreshExplorationStats() {
+        val state = _uiState.value
+        val poisSnapshot = state.pois
+        val boundsSnapshot = activeBounds
+        val refLat = state.lat
+        val simCellsSnapshot = simFogStore?.cells?.toList().orEmpty()
+
+        statsJob?.cancel()
+        statsJob = scope.launch {
+            val stats = withContext(ioDispatcher) {
+                val box = boundsSnapshot?.let { ExplorationStatsCalculator.boundsToFogCellBox(it) }
+                val dbCellCount = if (box != null) {
+                    dao.countVisitedCellsInBox(box.minGx, box.maxGx, box.minGy, box.maxGy)
+                } else {
+                    dao.countVisitedCellsInBox(0, MercatorMath.FOG_GRID_SIZE - 1, 0, MercatorMath.FOG_GRID_SIZE - 1)
+                }
+                val dbMacroBlocks = if (box != null) {
+                    dao.countVisitedMacroBlocksInBox(box.minGx, box.maxGx, box.minGy, box.maxGy)
+                } else {
+                    0
+                }
+
+                // Include in-memory SIM cells when previewing indoors so stats respond live
+                val extraSimCells = if (box != null) {
+                    simCellsSnapshot.count { it.gx in box.minGx..box.maxGx && it.gy in box.minGy..box.maxGy }
+                } else {
+                    simCellsSnapshot.size
+                }
+                val extraSimBlocks = if (box != null && simCellsSnapshot.isNotEmpty()) {
+                    val shift = ExplorationStatsCalculator.MACRO_BLOCK_SHIFT
+                    val seen = HashSet<Long>()
+                    for (cell in simCellsSnapshot) {
+                        if (cell.gx in box.minGx..box.maxGx && cell.gy in box.minGy..box.maxGy) {
+                            val key = ((cell.gx shr shift).toLong() shl 32) or
+                                ((cell.gy shr shift).toLong() and 0xFFFF_FFFFL)
+                            seen.add(key)
+                        }
+                    }
+                    seen.size
+                } else {
+                    0
+                }
+
+                ExplorationStatsCalculator.compute(
+                    pois = poisSnapshot,
+                    bounds = boundsSnapshot,
+                    visitedCellsInArea = dbCellCount + extraSimCells,
+                    visitedMacroBlocksInArea = dbMacroBlocks + extraSimBlocks,
+                    referenceLat = refLat,
+                )
+            }
+            _uiState.update { it.copy(explorationStats = stats) }
+        }
+    }
+
     fun close() {
         signatureCheckJob?.cancel()
         packSwitchCheckJob?.cancel()
@@ -739,6 +836,7 @@ internal class MinimapController(
         simWalkJob?.cancel()
         routeJob?.cancel()
         fogQueryJob?.cancel()
+        statsJob?.cancel()
         bannerDismissJob?.cancel()
         _tileReader.value?.close()
         _tileReader.value = null
@@ -775,6 +873,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     fun adjustZoom(delta: Float) = controller.adjustZoom(delta)
     fun toggleHeadingUp() = controller.toggleHeadingUp()
     fun toggleInterestedPoi(poiId: String) = controller.toggleInterestedPoi(poiId)
+    fun guideToPoi(poiId: String) = controller.guideToPoi(poiId)
     fun togglePinNearestPoi() = controller.togglePinNearestPoi()
     fun toggleSimWalk() = controller.toggleSimWalk()
 

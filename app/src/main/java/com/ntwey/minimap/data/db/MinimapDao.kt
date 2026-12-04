@@ -29,6 +29,34 @@ interface MinimapDao {
         maxGy: Int,
     ): List<VisitedCellEntity>
 
+    @Query(
+        """
+        SELECT COUNT(*) FROM visited_cells
+        WHERE gx BETWEEN :minGx AND :maxGx
+          AND gy BETWEEN :minGy AND :maxGy
+        """
+    )
+    suspend fun countVisitedCellsInBox(
+        minGx: Int,
+        maxGx: Int,
+        minGy: Int,
+        maxGy: Int,
+    ): Int
+
+    @Query(
+        """
+        SELECT COUNT(DISTINCT ((gx >> 3) << 32) | (gy >> 3)) FROM visited_cells
+        WHERE gx BETWEEN :minGx AND :maxGx
+          AND gy BETWEEN :minGy AND :maxGy
+        """
+    )
+    suspend fun countVisitedMacroBlocksInBox(
+        minGx: Int,
+        maxGx: Int,
+        minGy: Int,
+        maxGy: Int,
+    ): Int
+
     @Query("SELECT * FROM visited_cells")
     suspend fun getAllVisitedCells(): List<VisitedCellEntity>
 
