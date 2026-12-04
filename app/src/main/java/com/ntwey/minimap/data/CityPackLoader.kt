@@ -10,6 +10,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 
 /**
  * Discovers pushed `<city>.mbtiles`, `<city>_pois.json`, and `<city>_walk_graph.json` files inside
@@ -261,21 +262,41 @@ class CityPackLoader(
          * Parses POI entries defensively in pure Kotlin (fixes S3 and enables pure-JVM unit tests):
          * - Isolates bad individual items instead of failing the entire city's POI list.
          * - Rejects `NaN`, `Infinity`, and out-of-range WGS84 coordinates.
-         * - Bounds untrusted text field lengths and handles full RFC-8259 escapes & nested values.
+         * - Resolves localized landmark names from optional `"names": {"en": ..., "de": ...}` using
+         *   [preferredLang] (defaults to device locale, falling back to `"name"` — F12).
          */
-        fun parsePoisJson(rawJson: String, citySlug: String = ""): List<PoiEntity> {
+        fun parsePoisJson(
+            rawJson: String,
+            citySlug: String = "",
+            preferredLang: String = Locale.getDefault().language,
+        ): List<PoiEntity> {
             val reader = MiniJsonReader(rawJson)
             val records = reader.readTopLevelObjectList()
+            val langKey = preferredLang.trim().lowercase(Locale.US)
             val result = ArrayList<PoiEntity>(records.size)
             for (fields in records) {
                 val id = (fields["id"] as? String)
                     ?.trim()
                     ?.take(MAX_TEXT_FIELD_LEN)
                     ?.takeIf { it.isNotEmpty() } ?: continue
-                val name = (fields["name"] as? String)
-                    ?.trim()
-                    ?.take(MAX_TEXT_FIELD_LEN)
-                    ?.takeIf { it.isNotEmpty() } ?: continue
+
+                @Suppress("UNCHECKED_CAST")
+                val localizedNames = fields["names"] as? Map<String, Any?>
+                val localizedName = if (langKey.isNotEmpty()) {
+                    (localizedNames?.get(langKey) as? String)
+                        ?.trim()
+                        ?.take(MAX_TEXT_FIELD_LEN)
+                        ?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+                val name = localizedName
+                    ?: (fields["name"] as? String)
+                        ?.trim()
+                        ?.take(MAX_TEXT_FIELD_LEN)
+                        ?.takeIf { it.isNotEmpty() }
+                    ?: continue
+
                 val lat = (fields["lat"] as? Double) ?: continue
                 val lon = (fields["lon"] as? Double) ?: continue
                 if (!isValidLatLon(lat, lon)) continue
@@ -351,7 +372,11 @@ class CityPackLoader(
                     skipWs()
                     expect(':')
                     skipWs()
-                    map[key] = readScalarOrSkipContainer()
+                    map[key] = if (key == "names" && peek() == '{') {
+                        readObject()
+                    } else {
+                        readScalarOrSkipContainer()
+                    }
                     skipWs()
                     when (val c = peek()) {
                         ',' -> pos++
