@@ -43,6 +43,17 @@ class CityPackLoader(
         return dir
     }
 
+    fun listAvailableCitySlugs(): List<String> {
+        val dir = mapsDirectory()
+        return dir.listFiles { f ->
+            f.isFile && f.extension.equals("mbtiles", ignoreCase = true)
+        }?.map { deriveSlug(it.nameWithoutExtension) }
+            ?.filter { it.isNotEmpty() }
+            ?.distinct()
+            ?.sorted()
+            .orEmpty()
+    }
+
     /**
      * Stage 1 (fast, <15 ms): open the matching `.mbtiles` archive and locate sibling POI and
      * walk-graph files so map tiles can render immediately.
@@ -54,6 +65,7 @@ class CityPackLoader(
     suspend fun openTilePack(
         preferredLat: Double? = null,
         preferredLon: Double? = null,
+        preferredCitySlug: String? = null,
     ): OpenedTilePack {
         var openedReader: MBTilesReader? = null
         return try {
@@ -64,7 +76,11 @@ class CityPackLoader(
                     f.isFile && f.extension.equals("mbtiles", ignoreCase = true)
                 }?.sortedBy { it.name }.orEmpty()
 
-                val selectedReader = selectMatchingReader(mbtilesFiles, preferredLat, preferredLon)
+                val slugMatchedFile = preferredCitySlug?.let { slug ->
+                    mbtilesFiles.firstOrNull { deriveSlug(it.nameWithoutExtension) == slug }
+                }
+                val selectedReader = slugMatchedFile?.let { openReaderSafely(it) }
+                    ?: selectMatchingReader(mbtilesFiles, preferredLat, preferredLon)
                 openedReader = selectedReader
                 val selectedSlug = selectedReader?.file?.let { deriveSlug(it.nameWithoutExtension) }
 

@@ -38,6 +38,8 @@ import androidx.wear.compose.material.Button
 import androidx.wear.compose.material.ButtonDefaults
 import androidx.wear.compose.material.Text
 import com.ntwey.minimap.R
+import com.ntwey.minimap.data.AppSettings
+import com.ntwey.minimap.data.DistanceFormatter
 import com.ntwey.minimap.data.tiles.MBTilesReader
 import com.ntwey.minimap.location.TrackingMode
 import kotlin.math.roundToInt
@@ -69,6 +71,8 @@ fun MinimapScreen(
     onTogglePinNearest: () -> Unit,
     onToggleHeadingUp: () -> Unit,
     onToggleSimWalk: () -> Unit,
+    onUpdateSettings: (AppSettings) -> Unit = {},
+    onSelectCity: (String?) -> Unit = {},
     onOverlayOpenChanged: (Boolean) -> Unit = {},
 ) {
     if (isAmbient) {
@@ -82,16 +86,34 @@ fun MinimapScreen(
 
     var showResetConfirm by remember { mutableStateOf(false) }
     var showCodex by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
 
-    val hasBlockingOverlay = showCodex || showResetConfirm || (!hasLocationPermission && !state.isSimWalking)
+    val hasBlockingOverlay = showCodex || showSettings || showResetConfirm ||
+        (!hasLocationPermission && !state.isSimWalking)
     androidx.compose.runtime.LaunchedEffect(hasBlockingOverlay) {
         onOverlayOpenChanged(hasBlockingOverlay)
+    }
+
+    if (showSettings) {
+        SettingsScreen(
+            settings = state.settings,
+            availableCities = state.availableCities,
+            onUpdateSettings = onUpdateSettings,
+            onSelectCity = onSelectCity,
+            onResetProgress = onResetProgress,
+            onClose = { showSettings = false },
+        )
+        return
     }
 
     if (showCodex) {
         LandmarkCodexScreen(
             state = state,
             onGuideToPoi = onGuideToPoi,
+            onOpenSettings = {
+                showCodex = false
+                showSettings = true
+            },
             onClose = { showCodex = false },
         )
         return
@@ -210,12 +232,10 @@ fun MinimapScreen(
                 }
 
                 state.activeRoute?.let { route ->
-                    val meters = route.totalDistanceMeters.roundToInt()
-                    val distText = if (meters >= 1000) {
-                        stringResource(R.string.distance_km, meters / 1000.0)
-                    } else {
-                        stringResource(R.string.distance_m, meters)
-                    }
+                    val distText = DistanceFormatter.formatMeters(
+                        route.totalDistanceMeters,
+                        state.settings.useImperialUnits,
+                    )
                     val turn = state.upcomingTurn
                     val routeLabel = when {
                         turn != null && turn.distanceMeters <= 45.0 ->

@@ -3,7 +3,10 @@ package com.ntwey.minimap.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.ntwey.minimap.data.AppSettings
 import com.ntwey.minimap.data.CityPackLoader
+import com.ntwey.minimap.data.SettingsStore
+import com.ntwey.minimap.data.SharedPrefsSettingsStore
 import com.ntwey.minimap.data.db.AppDatabase
 import com.ntwey.minimap.data.db.MinimapDao
 import com.ntwey.minimap.data.db.PoiEntity
@@ -67,6 +70,10 @@ data class MinimapUiState(
     val sonarIntensity: Float = 0f,
     val activeDiscovery: PoiEntity? = null,
     val explorationStats: ExplorationStats = ExplorationStats(),
+    val settings: AppSettings = AppSettings(),
+    val availableCities: List<String> = emptyList(),
+    val quests: List<ExplorationQuest> = emptyList(),
+    val dailyMystery: DailyMysteryQuest? = null,
 ) {
     val discoveredCount: Int get() = pois.count { it.discovered }
     val totalPoiCount: Int get() = pois.size
@@ -91,9 +98,11 @@ data class MinimapUiState(
 internal interface CityPackDataSource {
     fun computePackSignature(): String
     fun countMbtilesFiles(): Int
+    fun listAvailableCitySlugs(): List<String> = emptyList()
     suspend fun openTilePack(
         preferredLat: Double? = null,
         preferredLon: Double? = null,
+        preferredCitySlug: String? = null,
     ): CityPackLoader.OpenedTilePack
     suspend fun importPois(pack: CityPackLoader.OpenedTilePack): Int
     suspend fun loadWalkGraph(walkGraphFile: File?): WalkGraph?
@@ -113,10 +122,14 @@ private class AndroidCityPackDataSource(
         }?.size ?: 0
     }
 
+    override fun listAvailableCitySlugs(): List<String> = cityPackLoader.listAvailableCitySlugs()
+
     override suspend fun openTilePack(
         preferredLat: Double?,
         preferredLon: Double?,
-    ): CityPackLoader.OpenedTilePack = cityPackLoader.openTilePack(preferredLat, preferredLon)
+        preferredCitySlug: String?,
+    ): CityPackLoader.OpenedTilePack =
+        cityPackLoader.openTilePack(preferredLat, preferredLon, preferredCitySlug)
 
     override suspend fun importPois(pack: CityPackLoader.OpenedTilePack): Int =
         cityPackLoader.importPois(pack)
@@ -138,6 +151,7 @@ internal class MinimapController(
     private val scope: CoroutineScope,
     private val dao: MinimapDao,
     private val packSource: CityPackDataSource,
+    private val settingsStore: SettingsStore? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val onShortTickHaptic: () -> Unit = {},
@@ -146,7 +160,9 @@ internal class MinimapController(
     private val onSonarHaptic: (Float) -> Unit = {},
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
-    private val _uiState = MutableStateFlow(MinimapUiState())
+    private val _uiState = MutableStateFlow(
+        MinimapUiState(settings = settingsStore?.load() ?: AppSettings())
+    )
     val uiState: StateFlow<MinimapUiState> = _uiState.asStateFlow()
 
     private val _tileReader = MutableStateFlow<MBTilesReader?>(null)
@@ -214,6 +230,8 @@ internal class MinimapController(
         loadPackJob = scope.launch {
             lastPackSignature = precomputedSignature
                 ?: withContext(ioDispatcher) { packSource.computePackSignature() }
+            val cities = withContext(ioDispatcher) { packSource.listAvailableCitySlugs() }
+            val forcedCitySlug = _uiState.value.settings.selectedCitySlug
 
             // Stage 1: Open .mbtiles immediately so offline map tiles appear right away
             var openedReader: MBTilesReader? = null
@@ -222,6 +240,7 @@ internal class MinimapController(
                     packSource.openTilePack(
                         preferredLat = preferredLat,
                         preferredLon = preferredLon,
+                        preferredCitySlug = forcedCitySlug,
                     ).also { openedReader = it.reader }
                 }
             } catch (cancelled: CancellationException) {
@@ -261,6 +280,7 @@ internal class MinimapController(
                     hasOfflineTiles = pack.reader != null,
                     hasWalkGraph = false,
                     cityName = pack.reader?.metadata?.name ?: "Demo Area",
+                    availableCities = cities,
                 )
             }
             publishPoisWithSimOverlay(dbPois)
@@ -857,7 +877,42 @@ internal class MinimapController(
                     referenceLat = refLat,
                 )
             }
-            _uiState.update { it.copy(explorationStats = stats) }
+            val quests = QuestEngine.buildQuests(poisSnapshot, stats)
+            val daily = QuestEngine.buildDailyMystery(
+                pois = poisSnapshot,
+                epochDay = clockMs() / 86_400_000L,
+            )
+            _uiState.update {
+                it.copy(
+                    explorationStats = stats,
+                    quests = quests,
+                    dailyMystery = daily,
+                )
+            }
+        }
+    }
+
+    fun updateSettings(next: AppSettings) {
+        settingsStore?.save(next)
+        _uiState.update { state ->
+            state.copy(
+                settings = next,
+                sonarIntensity = if (next.sonarEnabled) state.sonarIntensity else 0f,
+            )
+        }
+        if (next.hapticsEnabled) {
+            onShortTickHaptic()
+        }
+    }
+
+    fun selectCityPack(slug: String?) {
+        val updated = _uiState.value.settings.copy(selectedCitySlug = slug)
+        settingsStore?.save(updated)
+        _uiState.update { it.copy(settings = updated) }
+        val fix = TrackingStateBus.latestFix.value
+        loadCityPack(preferredLat = fix?.lat, preferredLon = fix?.lon)
+        if (updated.hapticsEnabled) {
+            onShortTickHaptic()
         }
     }
 
@@ -887,15 +942,28 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     private val db = AppDatabase.getInstance(application)
     private val dao = db.minimapDao()
     private val cityPackLoader = CityPackLoader(application, dao)
+    private val settingsStore = SharedPrefsSettingsStore(application)
 
     private val controller = MinimapController(
         scope = viewModelScope,
         dao = dao,
         packSource = AndroidCityPackDataSource(cityPackLoader),
-        onShortTickHaptic = { HapticPatterns.playShortTick(application) },
-        onDiscoveryHaptic = { HapticPatterns.playDiscovery(application) },
-        onTurnHaptic = { dir -> HapticPatterns.playTurnCue(application, dir) },
-        onSonarHaptic = { intensity -> HapticPatterns.playSonarPulse(application, intensity) },
+        settingsStore = settingsStore,
+        onShortTickHaptic = {
+            if (uiState.value.settings.hapticsEnabled) HapticPatterns.playShortTick(application)
+        },
+        onDiscoveryHaptic = {
+            if (uiState.value.settings.hapticsEnabled) HapticPatterns.playDiscovery(application)
+        },
+        onTurnHaptic = { dir ->
+            if (uiState.value.settings.hapticsEnabled) HapticPatterns.playTurnCue(application, dir)
+        },
+        onSonarHaptic = { intensity ->
+            val cfg = uiState.value.settings
+            if (cfg.hapticsEnabled && cfg.sonarEnabled) {
+                HapticPatterns.playSonarPulse(application, intensity)
+            }
+        },
     )
 
     val uiState: StateFlow<MinimapUiState> = controller.uiState
@@ -911,6 +979,8 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
     fun guideToPoi(poiId: String) = controller.guideToPoi(poiId)
     fun togglePinNearestPoi() = controller.togglePinNearestPoi()
     fun toggleSimWalk() = controller.toggleSimWalk()
+    fun updateSettings(settings: AppSettings) = controller.updateSettings(settings)
+    fun selectCityPack(slug: String?) = controller.selectCityPack(slug)
 
     override fun onCleared() {
         controller.close()
