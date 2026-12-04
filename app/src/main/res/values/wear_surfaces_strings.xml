@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="complication_label">Minimap Progress</string>
+    <string name="complication_content_desc">Sightseeing landmark discovery progress</string>
+    <string name="tile_label">Minimap Explorer</string>
+    <string name="tile_description">Glanceable landmark progress and nearest undiscovered spot</string>
+    <string name="tile_open_map">Open Map</string>
+    <string name="tile_all_found">All landmarks found</string>
+    <string name="tile_no_pack">Push a city pack to explore</string>
+</resources>
