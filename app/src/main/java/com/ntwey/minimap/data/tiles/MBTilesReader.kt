@@ -9,18 +9,24 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Lightweight, zero-dependency SQLite `.mbtiles` reader with an in-memory LRU [ImageBitmap] cache
- * and non-blocking async decoding so the Compose draw thread never stalls on SQLite/WebP I/O.
+ * and a bounded, cancellable viewport decode pipeline so the Compose draw thread never stalls or
+ * schedules side effects during DrawScope (fixes B5).
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class MBTilesReader(val file: File) : Closeable {
 
     data class TileKey(val z: Int, val x: Int, val y: Int)
@@ -58,15 +64,21 @@ class MBTilesReader(val file: File) : Closeable {
 
     val metadata: Metadata = readMetadata()
 
-    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Cap parallel SQLite reads + WebP decodes to 2 workers so crown zooming never floods threads (B5)
+    private val decodeDispatcher = Dispatchers.IO.limitedParallelism(2)
+    private val ioScope = CoroutineScope(SupervisorJob() + decodeDispatcher)
 
     // ~16 MB bitmap cache (holds ~64 decoded 256x256 ARGB_8888 tiles smoothly)
     private val cache = object : LruCache<TileKey, CachedTile>(16 * 1024 * 1024) {
         override fun sizeOf(key: TileKey, value: CachedTile): Int = value.bitmap.byteCount
     }
 
-    private val inFlight = ConcurrentHashMap.newKeySet<TileKey>()
+    private val inFlightJobs = ConcurrentHashMap<TileKey, Job>()
     private val missingKeys = ConcurrentHashMap.newKeySet<TileKey>()
+    private val notifyPending = AtomicBoolean(false)
+
+    @Volatile
+    private var activeViewport: Set<TileKey> = emptySet()
 
     @Volatile
     private var closed = false
@@ -147,53 +159,61 @@ class MBTilesReader(val file: File) : Closeable {
         missingKeys.contains(TileKey(zoom, xyzX, xyzY))
 
     /**
-     * Schedule an asynchronous SQLite read + WebP/PNG decode on [Dispatchers.IO].
-     * Deduplicates concurrent requests for the same tile and notifies [onLoaded] on the Main thread.
+     * Declares the currently visible viewport tile keys, cancelling any stale queued decodes outside
+     * [tiles] and scheduling bounded async decodes for missing keys with ~32 ms coalesced redraws (B5).
      */
-    fun requestTileAsync(zoom: Int, xyzX: Int, xyzY: Int, onLoaded: () -> Unit) {
+    fun prefetchViewport(tiles: Set<TileKey>, onBatchLoaded: () -> Unit) {
         if (closed) return
-        val key = TileKey(zoom, xyzX, xyzY)
-        if (cache.get(key) != null || missingKeys.contains(key)) return
-        if (!inFlight.add(key)) return
+        activeViewport = tiles
 
-        ioScope.launch {
-            try {
-                val decoded = decodeTileFromDb(key)
-                if (closed) return@launch
-                if (decoded != null) {
-                    cache.put(key, decoded)
-                } else {
-                    if (missingKeys.size > MAX_MISSING_CACHE) {
-                        missingKeys.clear()
+        // Cancel stale decodes from previous zoom/pan viewports immediately
+        for ((key, job) in inFlightJobs) {
+            if (key !in tiles) {
+                job.cancel()
+                inFlightJobs.remove(key, job)
+            }
+        }
+
+        for (key in tiles) {
+            if (cache.get(key) != null || missingKeys.contains(key)) continue
+            if (inFlightJobs.containsKey(key)) continue
+
+            val job = ioScope.launch {
+                try {
+                    if (closed || key !in activeViewport) return@launch
+                    val decoded = decodeTileFromDb(key)
+                    if (closed) return@launch
+                    if (decoded != null) {
+                        cache.put(key, decoded)
+                    } else {
+                        if (missingKeys.size > MAX_MISSING_CACHE) {
+                            missingKeys.clear()
+                        }
+                        missingKeys.add(key)
                     }
-                    missingKeys.add(key)
+                    scheduleCoalescedNotify(onBatchLoaded)
+                } finally {
+                    inFlightJobs.remove(key)
                 }
-                withContext(Dispatchers.Main) {
-                    if (!closed) onLoaded()
-                }
-            } finally {
-                inFlight.remove(key)
+            }
+            val existing = inFlightJobs.putIfAbsent(key, job)
+            if (existing != null) {
+                job.cancel()
             }
         }
     }
 
-    /**
-     * Synchronous tile load using standard top-down XYZ coordinates (automatically flips Y to TMS).
-     * Prefer [getCachedTile] + [requestTileAsync] on the UI thread.
-     */
-    fun getTile(zoom: Int, xyzX: Int, xyzY: Int): Bitmap? {
-        if (closed || !db.isOpen) return null
-        val key = TileKey(zoom, xyzX, xyzY)
-        cache.get(key)?.let { return it.bitmap }
-        if (missingKeys.contains(key)) return null
-
-        val decoded = decodeTileFromDb(key)
-        if (decoded != null) {
-            cache.put(key, decoded)
-            return decoded.bitmap
+    private fun scheduleCoalescedNotify(onBatchLoaded: () -> Unit) {
+        if (closed || !notifyPending.compareAndSet(false, true)) return
+        ioScope.launch {
+            delay(REDRAW_COALESCE_MS)
+            notifyPending.set(false)
+            if (!closed) {
+                withContext(Dispatchers.Main) {
+                    if (!closed) onBatchLoaded()
+                }
+            }
         }
-        missingKeys.add(key)
-        return null
     }
 
     private fun decodeTileFromDb(key: TileKey): CachedTile? {
@@ -243,8 +263,9 @@ class MBTilesReader(val file: File) : Closeable {
 
     override fun close() {
         closed = true
+        activeViewport = emptySet()
         ioScope.cancel()
-        inFlight.clear()
+        inFlightJobs.clear()
         missingKeys.clear()
         cache.evictAll()
         if (db.isOpen) {
@@ -255,6 +276,7 @@ class MBTilesReader(val file: File) : Closeable {
     companion object {
         private const val TAG = "MBTilesReader"
         private const val MAX_MISSING_CACHE = 2048
+        private const val REDRAW_COALESCE_MS = 32L
         internal const val MAX_TILE_BLOB_BYTES = 512 * 1024
         internal const val MAX_TILE_DIMENSION_PX = 512
     }

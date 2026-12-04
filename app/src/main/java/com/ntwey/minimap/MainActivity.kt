@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
                 MinimapScreen(
                     state = state,
                     tileReader = reader,
+                    azimuthDegrees = viewModel.azimuthDegrees,
                     isAmbient = isAmbient,
                     burnInProtectionRequired = burnInProtectionRequired,
                     ambientTick = ambientTick,

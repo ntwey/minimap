@@ -168,6 +168,10 @@ internal class MinimapController(
     private val _tileReader = MutableStateFlow<MBTilesReader?>(null)
     val tileReader: StateFlow<MBTilesReader?> = _tileReader.asStateFlow()
 
+    // Dedicated compass flow so 16 Hz heading updates never recompose MinimapScreen pills (fixes P1)
+    private val _azimuthDegrees = MutableStateFlow(0f)
+    val azimuthDegrees: StateFlow<Float> = _azimuthDegrees.asStateFlow()
+
     // All mutable fields below are confined strictly to `scope` (Main thread).
     private val turnDeduplicator = TurnHapticDeduplicator()
     private val proximitySonar = ProximitySonarEngine()
@@ -467,7 +471,7 @@ internal class MinimapController(
     }
 
     fun updateAzimuth(degrees: Float) {
-        _uiState.update { it.copy(azimuthDegrees = degrees) }
+        _azimuthDegrees.value = degrees
     }
 
     fun updateCompassCalibration(needsCalibration: Boolean) {
@@ -702,7 +706,7 @@ internal class MinimapController(
                     val cosLat = cos(Math.toRadians(state.lat)).coerceAtLeast(0.1)
                     stepLat = state.lat + cos(bearingRad) * stepDegLat
                     stepLon = state.lon + sin(bearingRad) * (stepDegLat / cosLat)
-                    _uiState.update { it.copy(azimuthDegrees = deg) }
+                    _azimuthDegrees.value = deg
                 } else {
                     angleRad += 0.25
                     stepLat = state.lat + cos(angleRad) * 0.00010
@@ -968,6 +972,7 @@ class MinimapViewModel(application: Application) : AndroidViewModel(application)
 
     val uiState: StateFlow<MinimapUiState> = controller.uiState
     val tileReader: StateFlow<MBTilesReader?> = controller.tileReader
+    val azimuthDegrees: StateFlow<Float> = controller.azimuthDegrees
 
     fun reloadCityPackIfChanged() = controller.reloadCityPackIfChanged()
     fun resetProgress() = controller.resetProgress()
