@@ -9,6 +9,7 @@ wearOngoing = "1.0.0"
 wearComplications = "1.2.1"
 wearTiles = "1.4.0"
 wearProtolayout = "1.2.0"
+healthServices = "1.1.0"
 activityCompose = "1.9.3"
 lifecycle = "2.8.7"
 room = "2.6.1"
@@ -42,6 +43,7 @@ androidx-wear-complications = { group = "androidx.wear.watchface", name = "watch
 androidx-wear-tiles = { group = "androidx.wear.tiles", name = "tiles", version.ref = "wearTiles" }
 androidx-wear-protolayout = { group = "androidx.wear.protolayout", name = "protolayout", version.ref = "wearProtolayout" }
 androidx-wear-protolayout-material = { group = "androidx.wear.protolayout", name = "protolayout-material", version.ref = "wearProtolayout" }
+androidx-health-services-client = { group = "androidx.health", name = "health-services-client", version.ref = "healthServices" }
 
 androidx-room-runtime = { group = "androidx.room", name = "room-runtime", version.ref = "room" }
 androidx-room-ktx = { group = "androidx.room", name = "room-ktx", version.ref = "room" }
