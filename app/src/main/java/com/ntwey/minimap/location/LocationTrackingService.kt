@@ -31,6 +31,7 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.ntwey.minimap.BuildConfig
 import com.ntwey.minimap.MainActivity
 import com.ntwey.minimap.R
 import com.ntwey.minimap.data.db.AppDatabase
@@ -151,16 +152,22 @@ class LocationTrackingService : Service() {
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(result: LocationResult) {
-            // Process every fix (batched deliveries may contain several) in chronological order
+            // Process every fix (batched deliveries may contain several) in chronological order.
+            // Reject missing-accuracy or mock locations in release builds (S6) and use monotonic
+            // elapsedRealtimeNanos so wall-clock NTP jumps never break walking-speed math (B15).
             val validFixes = result.locations
                 .asSequence()
-                .filter { !it.hasAccuracy() || it.accuracy <= MAX_ACCEPTED_ACCURACY_M }
+                .filter { loc ->
+                    loc.hasAccuracy() &&
+                        loc.accuracy <= MAX_ACCEPTED_ACCURACY_M &&
+                        (BuildConfig.DEBUG || !loc.isMock)
+                }
                 .map { loc ->
                     GeoFix(
                         lat = loc.latitude,
                         lon = loc.longitude,
                         accuracyMeters = loc.accuracy,
-                        timestampMs = loc.time,
+                        timestampMs = loc.elapsedRealtimeNanos / 1_000_000L,
                     )
                 }
                 .sortedBy { it.timestampMs }
@@ -439,7 +446,7 @@ class LocationTrackingService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_NAVIGATION)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
 
         val ongoingStatus = Status.Builder()
             .addTemplate(
@@ -510,6 +517,13 @@ class LocationTrackingService : Service() {
         const val ACTION_STOP = "com.ntwey.minimap.action.STOP"
 
         fun start(context: Context) {
+            if (ActivityCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                ) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
             val intent = Intent(context, LocationTrackingService::class.java).apply {
                 action = ACTION_START
             }
