@@ -142,6 +142,7 @@ class MinimapViewModelConcurrencyTest {
         override suspend fun openTilePack(
             preferredLat: Double?,
             preferredLon: Double?,
+            preferredCitySlug: String?,
         ): CityPackLoader.OpenedTilePack {
             openCalls++
             return CityPackLoader.OpenedTilePack(

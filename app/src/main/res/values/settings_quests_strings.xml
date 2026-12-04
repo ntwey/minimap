@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_title">Settings</string>
+    <string name="settings_open_button">⚙ Settings</string>
+    <string name="settings_section_city">City Pack</string>
+    <string name="settings_city_auto">Auto (GPS)</string>
+    <string name="settings_section_prefs">Preferences</string>
+    <string name="settings_haptics">Haptics</string>
+    <string name="settings_sonar">Witcher Senses Sonar</string>
+    <string name="settings_units">Units</string>
+    <string name="settings_units_metric">Metric (m / km)</string>
+    <string name="settings_units_imperial">Imperial (ft / mi)</string>
+    <string name="settings_on">On</string>
+    <string name="settings_off">Off</string>
+    <string name="settings_reset_progress">Reset Progress</string>
+    <string name="settings_reset_confirm">Tap again to confirm</string>
+    <string name="codex_section_quests">Quests &amp; Milestones</string>
+    <string name="codex_daily_title">Daily Mystery \?</string>
+    <string name="codex_daily_completed">Completed today!</string>
+    <string name="codex_daily_pin">Guide to Daily \?</string>
+</resources>

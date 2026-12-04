@@ -43,11 +43,11 @@ import androidx.wear.compose.material.Text
 import androidx.wear.compose.material.Vignette
 import androidx.wear.compose.material.VignettePosition
 import com.ntwey.minimap.R
+import com.ntwey.minimap.data.DistanceFormatter
 import com.ntwey.minimap.data.db.PoiEntity
 import com.ntwey.minimap.data.tiles.MercatorMath
 import java.text.DateFormat
 import java.util.Date
-import kotlin.math.roundToInt
 
 private val CodexCardBg = Color(0xFF141920)
 private val CodexBarTrack = Color(0xFF253040)
@@ -56,19 +56,21 @@ private val CodexTeal = Color(0xFF5EEAD4)
 private val CodexSlate = Color(0xFF94A3B8)
 
 /**
- * Wear OS Witcher-style Landmark Codex & Exploration Stats screen (F1 + F7).
+ * Wear OS Witcher-style Landmark Codex, Quests & Exploration Stats screen (F1, F7, F11).
  * - Displays city fog-cleared %, unique explored km, landmark completion bar, and category progress.
- * - Lists every discovered landmark sorted by most recent discovery, with rotary crown scrolling.
+ * - Shows the Daily Mystery '?' target, active exploration quests/milestones, and discovered landmarks.
  * - Tapping a landmark opens its full journal entry with a "Guide me back" walking-route action.
  */
 @Composable
 fun LandmarkCodexScreen(
     state: MinimapUiState,
     onGuideToPoi: (String) -> Unit,
+    onOpenSettings: () -> Unit = {},
     onClose: () -> Unit,
 ) {
     var selectedPoiId by remember { mutableStateOf<String?>(null) }
     val selectedPoi = selectedPoiId?.let { id -> state.pois.firstOrNull { it.id == id } }
+    val useImperial = state.settings.useImperialUnits
 
     BackHandler {
         if (selectedPoi != null) {
@@ -83,6 +85,7 @@ fun LandmarkCodexScreen(
             poi = selectedPoi,
             userLat = state.lat,
             userLon = state.lon,
+            useImperialUnits = useImperial,
             onGuideBack = {
                 onGuideToPoi(selectedPoi.id)
                 onClose()
@@ -141,7 +144,36 @@ fun LandmarkCodexScreen(
                 ExplorationStatsCard(
                     cityName = state.cityName,
                     stats = stats,
+                    useImperialUnits = useImperial,
                 )
+            }
+
+            state.dailyMystery?.let { daily ->
+                item(key = "daily_mystery") {
+                    DailyMysteryCard(
+                        daily = daily,
+                        onPinDaily = {
+                            onGuideToPoi(daily.poiId)
+                            onClose()
+                        },
+                    )
+                }
+            }
+
+            if (state.quests.isNotEmpty()) {
+                item(key = "quests_header") {
+                    Text(
+                        text = stringResource(R.string.codex_section_quests),
+                        color = CodexGold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+
+                items(state.quests, key = { it.id }) { quest ->
+                    QuestProgressRow(quest = quest)
+                }
             }
 
             if (discoveredPois.isEmpty()) {
@@ -168,12 +200,8 @@ fun LandmarkCodexScreen(
                 items(discoveredPois, key = { it.id }) { poi ->
                     val distMeters = MercatorMath.haversineMeters(
                         state.lat, state.lon, poi.lat, poi.lon
-                    ).roundToInt()
-                    val distLabel = if (distMeters >= 1000) {
-                        stringResource(R.string.distance_km, distMeters / 1000.0)
-                    } else {
-                        stringResource(R.string.distance_m, distMeters)
-                    }
+                    )
+                    val distLabel = DistanceFormatter.formatMeters(distMeters, useImperial)
                     val dateLabel = poi.discoveredAt?.let { formatShortDiscoveryDate(it) }
                     val subtitle = if (dateLabel != null) {
                         stringResource(R.string.codex_item_meta, dateLabel, distLabel)
@@ -233,6 +261,28 @@ fun LandmarkCodexScreen(
                 }
             }
 
+            item(key = "open_settings") {
+                Chip(
+                    onClick = onOpenSettings,
+                    colors = ChipDefaults.chipColors(
+                        backgroundColor = CodexCardBg,
+                        contentColor = Color.White,
+                    ),
+                    label = {
+                        Text(
+                            text = stringResource(R.string.settings_open_button),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                )
+            }
+
             item(key = "back_to_map") {
                 Chip(
                     onClick = onClose,
@@ -249,11 +299,105 @@ fun LandmarkCodexScreen(
                             modifier = Modifier.fillMaxWidth(),
                         )
                     },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun DailyMysteryCard(
+    daily: DailyMysteryQuest,
+    onPinDaily: () -> Unit,
+) {
+    val categoryLabel = ExplorationStatsCalculator.formatCategoryLabel(daily.category)
+    val glyph = ExplorationStatsCalculator.categoryGlyph(daily.category)
+    Chip(
+        onClick = onPinDaily,
+        colors = ChipDefaults.chipColors(
+            backgroundColor = if (daily.completed) Color(0xFF102A26) else Color(0xFF261E0D),
+            contentColor = if (daily.completed) CodexTeal else CodexGold,
+            secondaryContentColor = Color.White,
+        ),
+        icon = {
+            Text(
+                text = if (daily.completed) "✓" else glyph,
+                color = if (daily.completed) CodexTeal else CodexGold,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+            )
+        },
+        label = {
+            Text(
+                text = stringResource(R.string.codex_daily_title),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+            )
+        },
+        secondaryLabel = {
+            Text(
+                text = if (daily.completed) {
+                    stringResource(R.string.codex_daily_completed)
+                } else {
+                    "${stringResource(R.string.codex_daily_pin)} · $categoryLabel"
+                },
+                fontSize = 10.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
+@Composable
+private fun QuestProgressRow(quest: ExplorationQuest) {
+    val accent = if (quest.completed) CodexTeal else CodexGold
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(CodexCardBg)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = "${if (quest.completed) "✓" else quest.glyph} ${quest.title}",
+                color = if (quest.completed) CodexTeal else Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "${quest.current}/${quest.target}",
+                color = accent,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(CodexBarTrack),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(quest.progressFraction)
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(accent),
+            )
         }
     }
 }
@@ -262,6 +406,7 @@ fun LandmarkCodexScreen(
 private fun ExplorationStatsCard(
     cityName: String,
     stats: ExplorationStats,
+    useImperialUnits: Boolean,
 ) {
     val barColor = if (stats.landmarkCompletionFraction >= 0.999f) CodexTeal else CodexGold
 
@@ -324,7 +469,7 @@ private fun ExplorationStatsCard(
                 fontWeight = FontWeight.Medium,
             )
             Text(
-                text = stringResource(R.string.codex_stats_explored_km, stats.uniqueExploredKm),
+                text = DistanceFormatter.formatExploredKm(stats.uniqueExploredKm, useImperialUnits),
                 color = CodexSlate,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
@@ -368,6 +513,7 @@ private fun LandmarkDetailView(
     poi: PoiEntity,
     userLat: Double,
     userLon: Double,
+    useImperialUnits: Boolean,
     onGuideBack: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -377,12 +523,8 @@ private fun LandmarkDetailView(
         focusRequester.requestFocus()
     }
 
-    val distMeters = MercatorMath.haversineMeters(userLat, userLon, poi.lat, poi.lon).roundToInt()
-    val distLabel = if (distMeters >= 1000) {
-        stringResource(R.string.distance_km, distMeters / 1000.0)
-    } else {
-        stringResource(R.string.distance_m, distMeters)
-    }
+    val distMeters = MercatorMath.haversineMeters(userLat, userLon, poi.lat, poi.lon)
+    val distLabel = DistanceFormatter.formatMeters(distMeters, useImperialUnits)
 
     Scaffold(
         vignette = { Vignette(vignettePosition = VignettePosition.TopAndBottom) },

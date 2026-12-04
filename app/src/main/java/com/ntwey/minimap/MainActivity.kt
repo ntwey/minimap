@@ -147,6 +147,8 @@ class MainActivity : ComponentActivity() {
                     onTogglePinNearest = viewModel::togglePinNearestPoi,
                     onToggleHeadingUp = viewModel::toggleHeadingUp,
                     onToggleSimWalk = viewModel::toggleSimWalk,
+                    onUpdateSettings = viewModel::updateSettings,
+                    onSelectCity = viewModel::selectCityPack,
                     onOverlayOpenChanged = { isOverlayOpen = it },
                 )
             }
