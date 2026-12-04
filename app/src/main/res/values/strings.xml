@@ -22,6 +22,8 @@
     <string name="distance_m">%1$d m</string>
     <string name="route_chip_street">→ %1$s</string>
     <string name="route_chip_direct">~ %1$s</string>
+    <string name="route_chip_turn">%1$s %2$s</string>
+    <string name="sonar_nearby_badge">◎ %1$d m</string>
     <string name="cd_clear_route">Walking target %1$s away. Tap to clear route.</string>
     <string name="compass_calibrate_hint">Calibrate compass (∞)</string>
     <string name="banner_discovered">DISCOVERED</string>
